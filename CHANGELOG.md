@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.21.0 (2026-11-23)
+
+Shorter manager tests. One handoff kept its analyst waiting 1 hour 20 minutes: a 34-minute full test, a fix, then a second full test of the same work.
+
+- **Fix rounds are quick re-checks.** After a send-back, the manager confirms each earlier BLOCKING finding is fixed and that the files changed since the last round didn't break what worked, instead of testing everything again. Workflows and your checks still run in full. `RECHECK_MINUTES` (default 10) is its budget. `FIX_ROUND=full` restores full tests every round.
+- **The analyst fixes only BLOCKING findings.** HARDENING ones stay in the saved review for you, so a fix round has less to fix and less to re-check.
+- **A time budget.** The manager is told how many minutes it has (`MANAGER_MINUTES`, default 20) and when they end, and gives its verdict on what it checked when time is nearly up, listing what it didn't get to. It's stopped 10 minutes past its budget, never past `TEST_TIMEOUT`, and a stopped test still comes to you, not passed.
+- **Notes don't trigger a test.** A handoff where only `.md` files changed since the last passing test (NOTES.md, a comparison write-up) isn't tested again. Workflows, your checks and protected files, and any other file still trigger one. `DOC_EXT` sets the extensions (`DOC_EXT=` turns it off).
+- Rerun `install.sh` to add the new settings to your config, or add them by hand. Without them, the defaults apply.
+
 ## 0.20.0 (2026-10-28)
 
 From a review of a month of manager results: 85% of findings were real, but only 14% changed the real numbers. Most interruptions came from loops the grid itself could stop, and findings handed to you after the last round were dropped.

@@ -247,13 +247,35 @@ list_workflows() {   # $1 = folder (default DIR)
   local d
   for d in "${1:-$DIR}"/.agent-grid/workflows/*/; do [ -d "$d" ] && basename "$d"; done 2>/dev/null
 }
+# Every file changed since a stamp is a doc (DOC_EXT, default md; DOC_EXT= turns this off),
+# and no other file was deleted. Your files and workflows are checked before this.
+docs_only_since() {   # $1 = stamp
+  local doc="${DOC_EXT-md}" f
+  [ -n "$doc" ] || return 1
+  [ -z "$(find "$DIR" -type f -newer "$1" -not -path '*/.git/*' -not -path '*/.agent-grid/*' \
+            -not -path '*/__pycache__/*' -regextype posix-extended -not -iregex ".*\.($doc)$" -print -quit 2>/dev/null)" ] || return 1
+  if is_git; then
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      case "$f" in .agent-grid/*) continue ;; esac
+      [[ "${f,,}" =~ \.(${doc,,})$ ]] || return 1
+    done < <(git -C "$DIR" diff --name-only --diff-filter=D "$(git_base)" -- . 2>/dev/null)
+  fi
+  return 0
+}
+SKIP_WHY=""   # set by needs_test when it says no
 needs_test() {   # anything new since the last passing test?
   local files
+  SKIP_WHY="nothing changed since the last passing test"
   # Your files or a workflow changed
   [ "$(user_hash)" != "$(cat "$STATE/user-$KEY.sha" 2>/dev/null)" ] && [ -d "$WFDIR" ] && return 0
   if [ -d "$WFDIR" ] && { [ ! -f "$STATE/review-$KEY.stamp" ] || \
        [ -n "$(find "$WFDIR" -type f -newer "$STATE/review-$KEY.stamp" -print -quit 2>/dev/null)" ]; }; then return 0; fi
   [ -f "$STATE/review-$KEY.stamp" ] && ! changed_since "$STATE/review-$KEY.stamp" && return 1
+  # Only notes and docs changed (NOTES.md, a comparison write-up): nothing a workflow runs
+  if [ -f "$STATE/review-$KEY.stamp" ] && docs_only_since "$STATE/review-$KEY.stamp"; then
+    SKIP_WHY="only notes or docs (${DOC_EXT-md}) changed since the last passing test"; return 1
+  fi
   files=$(changed_files)
   [ -n "$files" ] && return 0
   # New data files (often gitignored) count once a folder has workflows
@@ -461,7 +483,7 @@ BLOCKING: it gives a wrong result on the real inputs in this folder; or it break
 HARDENING: anything else, for example a wrong result only on unlikely made-up input, a crash or unclear message where nothing wrong is written, or out-of-date documentation.
 List the BLOCKING problems first.'
 if [ "${MANAGER_GRADING:-1}" = 1 ]; then
-  FIX_ASK='Fix every BLOCKING one. HARDENING ones are optional: fix them if it is quick, or leave them.'
+  FIX_ASK='Fix every BLOCKING one. Leave the HARDENING ones: they are saved for the user, and every extra change makes the next round longer.'
   VERDICT_RULE='The last line must be exactly "VERDICT: PASS" if you found no BLOCKING problems (HARDENING problems alone still pass), or "VERDICT: FAIL" if you found at least one.'
   READ_PROMPT="$READ_PROMPT"$'\n\n'"$GRADE_RULE"$'\n\n'"$VERDICT_RULE"
   TEST_PROMPT="$TEST_PROMPT"$'\n\n'"$GRADE_RULE"$'\n\nThen one line per workflow, exactly "WORKFLOW <name>: PASS" or "WORKFLOW <name>: FAIL" (FAIL only for a BLOCKING problem).\n'"$VERDICT_RULE"
@@ -517,6 +539,52 @@ if [ "${MANAGER_GRADING:-1}" = 1 ]; then
 else
   HISTORY_PROMPT="$HISTORY_PROMPT"' Then test everything else as usual; earlier rounds are not the limit of what to look for.'
 fi
+
+# Fix rounds (FIX_ROUND=quick, the default): after a send-back, the manager re-checks its
+# findings and what changed, instead of testing everything again. FIX_ROUND=full restores that.
+RECHECK_PROMPT='You are the manager of an analyst agent. You tested this folder earlier and sent problems back to the analyst, who has changed things to fix them. This is a re-check, not a full test. You are in a disposable copy of the folder: run anything, change any file, create test inputs. Nothing you do here touches the real files. Stay inside this copy, and do not write to any path outside it.
+
+Every workflow (.agent-grid/workflows/<name>/run.sh) has already been run once, as written, in this copy, and the user'"'"'s own checks (.agent-grid/checks.toml), if there are any, have been run on the results; both are below. The user'"'"'s checks outrank WORKFLOW.md and the code. After you change inputs and rerun a workflow, run agent-check in the folder root to apply them.
+
+Do only this:'
+if [ "${MANAGER_GRADING:-1}" = 1 ]; then
+  RECHECK_PROMPT="$RECHECK_PROMPT"'
+1. For each earlier BLOCKING finding below: check whether it is fixed now, by rerunning the input or the comparison that showed it, and say so in one line. If it is not fixed, report it again. If the analyst disputed it, report it again only if you can answer their argument with new evidence; otherwise drop it and say why in one line. Skip earlier HARDENING findings: they are already saved for the user.'
+else
+  RECHECK_PROMPT="$RECHECK_PROMPT"'
+1. For each earlier finding below: check whether it is fixed now, by rerunning the input or the comparison that showed it, and say so in one line. If it is not fixed, report it again. If the analyst disputed it, report it again only if you can answer their argument with new evidence; otherwise drop it and say why in one line.'
+fi
+RECHECK_PROMPT="$RECHECK_PROMPT"'
+2. Look at the files changed since the last round (listed below) and check that the changes did not break what worked before. On the real inputs, confirm that what the fix was not meant to change is unchanged (record counts, totals, key columns), by computing, not by reading the code. Report a new problem only if it is in, or caused by, what changed.
+Do not redo the full test, and do not look for problems in code that did not change: the earlier round already did that.
+
+For each problem: the workflow, the file, what is wrong, and the expected and actual values or the exact input that shows it.'
+if [ "${MANAGER_GRADING:-1}" = 1 ]; then
+  RECHECK_PROMPT="$RECHECK_PROMPT"$'\n\n'"$GRADE_RULE"$'\n\nThen one line per workflow, exactly "WORKFLOW <name>: PASS" or "WORKFLOW <name>: FAIL" (FAIL only for a BLOCKING problem).\n'"$VERDICT_RULE"
+else
+  RECHECK_PROMPT="$RECHECK_PROMPT"$'\nThen one line per workflow, exactly "WORKFLOW <name>: PASS" or "WORKFLOW <name>: FAIL".\n'"$VERDICT_RULE"
+fi
+
+# The manager's time. It's told a budget and checks the clock itself, so it gives a verdict
+# instead of being cut off: MANAGER_MINUTES for a full test (default 20), RECHECK_MINUTES for
+# a fix round (default 10). It's stopped 10 minutes past its budget, and never past TEST_TIMEOUT.
+budget_minutes() {   # $1 = minutes asked; prints what fits in the hook's remaining time
+  local m="$1" left
+  left=$(( ($(remaining) - 600) / 60 ))
+  [ "$left" -lt "$m" ] && m=$left
+  [ "$m" -lt 3 ] && m=3
+  echo "$m"
+}
+hard_stop() {   # $1 = budget in minutes; seconds before the manager is stopped
+  local s=$(( $1 * 60 + 600 )) t="${TEST_TIMEOUT:-2400}"
+  [ "$s" -gt "$t" ] && s=$t
+  cap "$s"
+}
+budget_rule() {   # $1 = minutes
+  local until; until=$(date -d "+$1 minutes" '+%H:%M' 2>/dev/null)
+  printf '\n\nTIME: you have about %s minutes%s. Check the time with `date` as you go. Spend it on what could change the real results first: the outputs on the real inputs, then the stated rules, then edge cases. When the time is nearly up, stop testing, give your verdict on what you checked, and list what you did not get to. Ten minutes past that you are stopped, and nothing you found counts.' \
+    "$1" "${until:+ (until $until)}"
+}
 
 # ---- Live log, for spawn --watch ---------------------------------
 LIVE() { echo "$STATE/live-$KEY.log"; }
@@ -736,18 +804,26 @@ run_test() {
   # 3. The manager tries to refute or break the work
   [ -x "$cb" ] || { RESULT=ERROR; RESULT_NOTE="Claude isn't installed where the hook can find it."; return; }
   changes=$(collect_changes | head -c 60000)
-  local history="" stream="$RUN/manager.jsonl"
-  [ -s "$(ROUNDS)" ] && history=$(printf '\n\n%s\n\n--- EARLIER ROUNDS ---\n%s' "$HISTORY_PROMPT" "$(tail -c 16000 "$(ROUNDS)")")
-  [ -n "$history" ] && [ -f "$STATE/sentback-$KEY" ] && history=$(printf '%s\n\n--- CHANGED SINCE THE LAST ROUND ---\n%s' "$history" \
-    "$(changed_since_round | head -n 40)")
-  live "-- manager (a fresh Claude) is testing$([ -n "$history" ] && echo ", with the record of earlier rounds"):"
+  local history="" stream="$RUN/manager.jsonl" prompt="$TEST_PROMPT" mins="${MANAGER_MINUTES:-20}" doing="testing" who="the manager"
+  if [ -s "$(ROUNDS)" ] && [ -f "$STATE/sentback-$KEY" ] && [ "${FIX_ROUND:-quick}" != full ]; then
+    # A fix round: re-check the findings and what changed, not everything again
+    prompt="$RECHECK_PROMPT"; mins="${RECHECK_MINUTES:-10}"; doing="re-checking the fixes"; who="the manager's re-check"
+    history=$(printf '\n\n--- EARLIER ROUNDS ---\n%s\n\n--- CHANGED SINCE THE LAST ROUND ---\n%s' "$(tail -c 16000 "$(ROUNDS)")" \
+      "$(changed_since_round | head -n 40)")
+  else
+    [ -s "$(ROUNDS)" ] && history=$(printf '\n\n%s\n\n--- EARLIER ROUNDS ---\n%s' "$HISTORY_PROMPT" "$(tail -c 16000 "$(ROUNDS)")")
+    [ -n "$history" ] && [ -f "$STATE/sentback-$KEY" ] && history=$(printf '%s\n\n--- CHANGED SINCE THE LAST ROUND ---\n%s' "$history" \
+      "$(changed_since_round | head -n 40)")
+  fi
+  mins=$(budget_minutes "$mins")
+  live "-- manager (a fresh Claude) is $doing$([ -n "$history" ] && [ "$doing" = testing ] && echo ", with the record of earlier rounds"), about $mins min:"
   # A shell and edits only when contained; with ALLOW_UNCONTAINED=1 the manager just reads
   local tools="${TEST_TOOLS:-Read,Grep,Glob,Bash,Edit,Write}"
   [ "$CONTAINED" = 1 ] || { tools="Read,Grep,Glob"; live "-- not contained: the manager can read, but not run or change anything"; }
   # stream-json lets spawn --watch follow along; the final answer is its "result" event
   printf '%s%s%s\n\n--- YOUR CHECKS ---\n%s\n\n--- RUNS ---\n%s\n\n--- CHANGES ---\n%s\n' \
-      "$TEST_PROMPT" "$(folder_rules)" "$history" "${report:-(none: no .agent-grid/checks.toml)}" "$runs" "$changes" \
-    | ( cd "$work" && AGENT_GRID_NESTED=1 AGENT_GRID_AUTOPUSH=0 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_PROJECT_DIR="$work" contain timeout "$(cap "${TEST_TIMEOUT:-2400}")" \
+      "$prompt$(budget_rule "$mins")" "$(folder_rules)" "$history" "${report:-(none: no .agent-grid/checks.toml)}" "$runs" "$changes" \
+    | ( cd "$work" && AGENT_GRID_NESTED=1 AGENT_GRID_AUTOPUSH=0 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_PROJECT_DIR="$work" contain timeout "$(hard_stop "$mins")" \
           "$cb" -p ${REVIEW_MODEL:+--model "$REVIEW_MODEL"} --output-format stream-json --verbose \
           --allowedTools "$tools" 2>&1 ) \
     | tee "$stream" >> "$(LIVE)"
@@ -762,7 +838,7 @@ run_test() {
   verdict=$(printf '%s\n' "$out" | grep -oE 'VERDICT: *(PASS|FAIL)' | tail -n 1 | grep -oE 'PASS|FAIL')
   if [ $rc -ne 0 ] || [ -z "$verdict" ]; then
     RESULT=ERROR
-    if [ "$rc" = 124 ]; then RESULT_NOTE="The manager ran out of time (TEST_TIMEOUT)."
+    if [ "$rc" = 124 ]; then RESULT_NOTE="The manager ran out of time ($mins minutes asked; MANAGER_MINUTES, RECHECK_MINUTES, TEST_TIMEOUT)."
     elif [ "$rc" = 0 ]; then RESULT_NOTE="The manager stopped without giving a verdict."
     else RESULT_NOTE="The manager stopped with an error (exit $rc)."; fi
     live "== $RESULT_NOTE =="
@@ -775,8 +851,8 @@ run_test() {
   live "== manager verdict: $verdict =="
   if [ "$verdict" = PASS ]; then
     local hard; hard=$(printf '%s\n' "$out" | hardening_count)
-    if [ "${hard:-0}" -gt 0 ]; then RESULT=PASS; parts+=("the manager found nothing blocking ($hard hardening item(s) for later, in the review)")
-    else RESULT=PASS; parts+=("the manager found nothing"); fi
+    if [ "${hard:-0}" -gt 0 ]; then RESULT=PASS; parts+=("$who found nothing blocking ($hard hardening item(s) for later, in the review)")
+    else RESULT=PASS; parts+=("$who found nothing"); fi
     PASS_SUMMARY=$(printf '%s; ' "${parts[@]}"); PASS_SUMMARY=${PASS_SUMMARY%; }
     printf '# Workflow test of %s: PASS\n\n%s\n\n## Runs\n%s\n' "$DIR" "$out" "$runs" > "$RESULT_FILE"
     return
@@ -921,7 +997,7 @@ run_manager() {   # returns 0 = passed/skipped, 1 = blocked, 2 = handed to you
   review_enabled || return 0
   local wfs problems
   if ! needs_test; then
-    ! per_turn && log "manager: handed off, but nothing changed since the last passing test"
+    ! per_turn && log "manager: handed off, but $SKIP_WHY, so nothing was tested"
     return 0
   fi
 
