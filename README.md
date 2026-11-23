@@ -315,14 +315,15 @@ To test every turn that changed something instead, the way agent-grid used to, s
 9. **Verdict.**
    - **Graded findings** (`MANAGER_GRADING=1`, the default). Each problem is **BLOCKING** or **HARDENING**. BLOCKING means a wrong result on the real inputs, a broken rule from your instructions (a tie-out claimed but never checked, silently choosing between sources that disagree, an amount over a stated maximum), or a wrong result on realistic bad input. Everything else is HARDENING: unlikely made-up inputs, a crash where nothing wrong is written, stale docs. Only BLOCKING problems fail the test. HARDENING ones are listed in the saved review and counted in the pass line ("2 hardening item(s) for later"), without costing the analyst another round. `MANAGER_GRADING=0` fails on any problem.
    - Each round's findings and the analyst's reply to them are kept as a record, **including findings handed to you after the last round**. The next review gets that record and is told to verify each earlier finding is really fixed, and to raise a disputed one again only with new evidence that answers the analyst's argument. A pass clears the record. `spawn --findings` shows it.
-   - **Later rounds converge.** After re-checking earlier findings, the manager looks for new problems mainly in what changed since the last round (it's given the list). A new problem in unchanged code counts as BLOCKING only if it's a wrong result on the real inputs or a broken rule.
+   - **Fix rounds are quick re-checks** (`FIX_ROUND=quick`, the default). After a send-back, the manager doesn't test everything again. It reruns the workflows and your checks, confirms each earlier BLOCKING finding is fixed, and checks that the files changed since the last round didn't break what worked (it's given the list). It looks for new problems only in what changed, with a shorter time budget (`RECHECK_MINUTES`, default 10). The analyst is asked to fix only the BLOCKING findings, so the re-check has less to cover. `FIX_ROUND=full` tests in full every round, as before.
+   - **A time budget.** The manager is told how long it has (`MANAGER_MINUTES`, default 20) and the clock time it ends, and spends it on what could change the real results first. When time is nearly up it gives its verdict on what it checked and lists what it didn't get to. It's stopped 10 minutes past its budget, and never past `TEST_TIMEOUT`.
    - Problems go straight back to the analyst, which picks up where it left off.
    - After `REVIEW_MAX` rounds (default 2), the pane shows **[manager flagged]** and you're notified.
    - A test that can't finish, from a timeout for example, is also flagged, never passed.
    - A pass is logged with what it covered, e.g. "passed: ran 1 workflow(s) in a copy; your 2 check command(s) passed; 1 golden test(s) matched; your 1 hidden check(s) passed; the manager found nothing". If something was missing, like golden tests, the line says so.
 10. **Push.** With `--gh`, only a version that passed is pushed. If you edit a file by hand while a test runs, that edit isn't pushed until the next test has covered it.
 
-A change to your checks or protected files triggers a new test even if no code changed. In a folder with no workflows, code changes send the turn back for one. If the analyst then stops without changing anything, it comes straight to you with its reply, instead of being asked again. Where no code changed, the manager reads the changed text files (notes, configs), logged as "read-only review ... nothing was run". If only data or output files changed, it logs "nothing to review" rather than calling that a pass.
+A change to your checks or protected files triggers a new test even if no code changed. A handoff where only notes and docs changed (`.md` files such as NOTES.md or a write-up, outside `.agent-grid`) isn't tested again: it logs "only notes or docs (md) changed since the last passing test". `DOC_EXT` sets which extensions count (`DOC_EXT=` turns this off). In a folder with no workflows, code changes send the turn back for one. If the analyst then stops without changing anything, it comes straight to you with its reply, instead of being asked again. Where no code changed, the manager reads the changed text files (notes, configs), logged as "read-only review ... nothing was run". If only data or output files changed, it logs "nothing to review" rather than calling that a pass.
 
 #### Containment
 
@@ -374,7 +375,7 @@ The manager pane shows each agent's status in plain words with its last result (
 
 #### Costs and limits
 
-A test reruns your processes several times and uses your Claude plan, so expect several minutes and some usage per handoff (or per changed turn, with `MANAGER_WHEN=every-turn`). `WORKFLOW_TIMEOUT` caps each run and `TEST_TIMEOUT` caps the manager. To make the manager opt-in, set `REVIEW_DEFAULT=0` and launch with `spawn --manager` when you want it.
+A test reruns your processes several times and uses your Claude plan, so expect several minutes and some usage per handoff (or per changed turn, with `MANAGER_WHEN=every-turn`). `WORKFLOW_TIMEOUT` caps each run. The manager gets `MANAGER_MINUTES` for a full test and `RECHECK_MINUTES` for a fix round, never more than `TEST_TIMEOUT`. For a faster, less thorough manager, set `REVIEW_MODEL=sonnet`. For a folder on a Windows drive whose workflows don't use Excel, `WORKFLOW_SANDBOX=~/.cache/agent-grid` makes the test copies on the Linux side, which is much faster. To make the manager opt-in, set `REVIEW_DEFAULT=0` and launch with `spawn --manager` when you want it.
 
 ### Orchestration
 
@@ -430,6 +431,10 @@ Settings live in `~/.config/agent-grid/config`; workspaces in `~/.config/agent-g
 | `MANAGER_WHEN` | `handoff` (default): the manager tests once the analyst hands off its finished work. `every-turn`: it tests every turn that changed something |
 | `REVIEW_MAX` | Rounds the manager's findings go back to the analyst (default 2) |
 | `MANAGER_GRADING` | `1` (default): only BLOCKING findings fail a test; HARDENING ones are listed for later. `0`: any finding fails it |
+| `MANAGER_MINUTES` | Minutes the manager is told it has for a full test (default 20). It's stopped 10 minutes past this, never past `TEST_TIMEOUT` |
+| `RECHECK_MINUTES` | Minutes for a fix round's re-check (default 10) |
+| `FIX_ROUND` | `quick` (default): after a send-back, the manager re-checks its findings and what changed. `full`: it tests everything again |
+| `DOC_EXT` | Extensions that don't trigger a test when they're all that changed (default `md`; blank turns this off) |
 | `CONTEXT_WARN_K` | Thousands of tokens of session context past which the pane border suggests `/clear` (default 200) |
 | `COMMIT_BLOCK_PATTERN` | Regular expression for client data that must not be committed, e.g. parcel numbers (default: none) |
 | `COMMIT_BLOCK_ALLOW` | Lines matching this are exempt from `COMMIT_BLOCK_PATTERN`, e.g. made-up examples (default: none) |
@@ -437,7 +442,7 @@ Settings live in `~/.config/agent-grid/config`; workspaces in `~/.config/agent-g
 | `REVIEW_MODEL` | Model for the manager (blank = your default) |
 | `REVIEW_TOOLS` | Tools for read-only reviews (default `Read,Grep,Glob`) |
 | `WORKFLOW_TIMEOUT` | Seconds each workflow run may take (default 900) |
-| `TEST_TIMEOUT` | Seconds the manager may spend testing (default 2400) |
+| `TEST_TIMEOUT` | Most seconds the manager may spend testing, whatever its budget (default 2400) |
 | `TEST_TOOLS` | Tools the manager has in the copy (default `Read,Grep,Glob,Bash,Edit,Write`) |
 | `CONTAIN` | `1` (default) runs tests inside bubblewrap. `0` turns it off, which stops testing unless `ALLOW_UNCONTAINED=1` |
 | `ALLOW_UNCONTAINED` | `0` (default): no containment, no test. `1`: run workflows uncontained, with a read-only manager |

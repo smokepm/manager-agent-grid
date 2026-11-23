@@ -277,7 +277,7 @@ doctor() {
   done
 
   if [ -f "$CONF" ]; then
-    ok "config: autostart=${TMUX_AUTOSTART:-0}, session=${TMUX_SESSION:-grid}, gh owner=${GH_ORG:-your account}, manager tests ${MANAGER_WHEN:-handoff}"
+    ok "config: autostart=${TMUX_AUTOSTART:-0}, session=${TMUX_SESSION:-grid}, gh owner=${GH_ORG:-your account}, manager tests ${MANAGER_WHEN:-handoff}, ${MANAGER_MINUTES:-20} min (fix rounds: ${FIX_ROUND:-quick}, ${RECHECK_MINUTES:-10} min)"
     if [ "${MANAGER_WHEN:-handoff}" != every-turn ]; then
       if [ -f "$HOME/.claude/commands/handoff.md" ]; then ok "/handoff command installed"
       else meh "/handoff command missing (re-run install.sh); analysts can still hand off themselves"; fi
