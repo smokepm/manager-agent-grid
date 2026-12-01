@@ -69,11 +69,30 @@ if [ $IS_WSL -eq 1 ]; then echo "Windows home: $WIN_HOME"; fi
 read -rp "GitHub org for spawn --gh repos (blank = your personal account) [${GH_ORG:-}]: " ans
 GH_ORG="${ans:-${GH_ORG:-}}"
 
+# The manager is opt-in since 0.22.0. A config from an earlier install says REVIEW_DEFAULT=1
+# because that was the default then, not because you chose it, so upgrades ask once.
+# CONFIG_VERSION marks configs written since then.
+if [ "${CONFIG_VERSION:-1}" -lt 2 ] && [ -f "$CONF" ] && [ "${REVIEW_DEFAULT:-1}" = 1 ]; then
+  echo "The manager is now opt-in: spawn launches without it, and spawn --manager adds it."
+  read -rp "Keep launching the manager with every spawn, as before? [y/N] " ans || ans=""
+  case "$ans" in
+    [Yy]*) REVIEW_DEFAULT=1 ;;
+    *) REVIEW_DEFAULT=0
+       # Workspaces saved before now recorded the old default too
+       for f in "$CONF_DIR"/workspaces/*.ws; do
+         [ -f "$f" ] && grep -qx 'WS_REVIEW=1' "$f" || continue
+         sed -i 's/^WS_REVIEW=1$/WS_REVIEW=0/' "$f"
+         echo "  workspace $(basename "$f" .ws): manager off now (spawn -w $(basename "$f" .ws) --manager turns it on)"
+       done ;;
+  esac
+fi
+
 if [ $IS_WSL -eq 1 ]; then SHOTS="$WIN_HOME/Pictures/Screenshots"; else SHOTS="$HOME/Pictures/Screenshots"; fi
 
 backup "$CONF"
 cat > "$CONF" << EOF
 # agent-grid settings. Read by the tools and your shell; edit freely.
+CONFIG_VERSION=2
 TMUX_AUTOSTART=$AUTOSTART
 TMUX_SESSION="${TMUX_SESSION:-grid}"
 SCREENSHOTS="$SHOTS"
@@ -82,7 +101,7 @@ CODE_EXT="${CODE_EXT:-py|md|toml|ts|tsx|js|jsx|sh|sql|r|R|go|rs}"
 NOTIFY=${NOTIFY:-1}
 VERIFY_MAX=${VERIFY_MAX:-3}
 VERIFY_TIMEOUT=${VERIFY_TIMEOUT:-600}
-REVIEW_DEFAULT=${REVIEW_DEFAULT:-1}
+REVIEW_DEFAULT=${REVIEW_DEFAULT:-0}
 REVIEW_MAX=${REVIEW_MAX:-2}
 REVIEW_TIMEOUT=${REVIEW_TIMEOUT:-300}
 REVIEW_MODEL="${REVIEW_MODEL:-}"
@@ -353,6 +372,11 @@ echo "  3. spawn -h           see everything spawn can do"
 echo
 echo "GitHub is off by default. 'spawn --gh' connects the folders you pick and"
 echo "auto-pushes Claude's code changes for that launch only."
+if [ "$REVIEW_DEFAULT" = 1 ]; then
+  echo "The manager launches with every spawn; 'spawn --no-manager' leaves it out."
+else
+  echo "The manager is off by default too. 'spawn --manager' adds it for that launch."
+fi
 
 echo
 echo "Settings live in $CONF"

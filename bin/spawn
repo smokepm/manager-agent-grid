@@ -7,10 +7,12 @@
 #   spawn api web                 open ./api and ./web directly (no picker)
 #   spawn --gh                    also connect each folder to GitHub and auto-push
 #                                 Claude's code changes after every turn
+#   spawn --manager               also launch the manager (see "The manager" below)
 #
-# Every launch comes with a manager: a "manager" pane, and a fresh Claude that, each
-# time an analyst finishes, runs its workflows and your checks in a copy of the folder,
-# tries to refute or break the work, and sends real problems back. Turn it off with --no-manager (or REVIEW_DEFAULT=0 in the config).
+# The manager is opt-in: a "manager" pane, and a fresh Claude that, each time an
+# analyst finishes, runs its workflows and your checks in a copy of the folder, tries to
+# refute or break the work, and sends real problems back. Turn it on for one launch with
+# --manager, or for every launch with REVIEW_DEFAULT=1 in the config.
 #   spawn --worktrees 3           three agents on this repo, each on its own branch
 #   spawn -w NAME                 open a saved workspace
 #   spawn --prompt-file TASK.md   start every agent on its folder's TASK.md
@@ -24,8 +26,8 @@
 #   --gh, -g         GitHub mode: connect unconnected folders (pick a repo or create
 #                    a private one), then auto-push code after every Claude turn
 #   --no-gh          turn GitHub mode off (e.g. for a workspace saved with --gh)
-#   --no-manager     launch without the manager (no reviews, no manager pane)
-#   --manager        turn the manager on (if it's off in the config or a workspace)
+#   --manager        launch with the manager (off unless REVIEW_DEFAULT=1 in the config)
+#   --no-manager     launch without it (if it's on in the config or a workspace)
 #   --worktrees N    N agents on one git repo (the base folder, or the folder given),
 #                    each in its own worktree and branch (claude --worktree)
 #   --close          close the pane when the command exits (default: keep a shell)
@@ -97,7 +99,7 @@ TILDE='~'
 
 ORIG_PWD="$PWD"; BASE="$PWD"; CMD="claude"; DEPTH=2; SESSION="${TMUX_SESSION:-grid}"
 TABS=0; CLOSE=0; LABEL="spawn"; GH=0; SUFFIX=""; WT=0; SAVE=""; WS=""
-PROMPT=""; PROMPT_FILE=""; SEND=0; SEND_TEXT=""; SEND_ALL=0; REVIEW="${REVIEW_DEFAULT:-1}"
+PROMPT=""; PROMPT_FILE=""; SEND=0; SEND_TEXT=""; SEND_ALL=0; REVIEW="${REVIEW_DEFAULT:-0}"
 PICK="${PICK_SESSIONS:-0}"
 WS_FOLDERS=(); FOLDERS=()
 
@@ -151,7 +153,7 @@ list_ws() {
       [ "${WS_WORKTREES:-0}" -gt 0 ] && desc="${WS_WORKTREES} worktrees"
       flags=""
       [ "${WS_GH:-0}" = 1 ] && flags="$flags --gh"
-      [ "${WS_REVIEW:-1}" = 0 ] && flags="$flags --no-manager"
+      [ "${WS_REVIEW:-0}" = 1 ] && flags="$flags --manager"
       [ "${WS_TABS:-0}" = 1 ] && flags="$flags -t"
       [ "${WS_SESSIONS:-0}" = 1 ] && flags="$flags -R"
       printf '  %-16s %s  (%s)%s\n' "$(basename "$f" .ws)" "$(short "$WS_BASE")" "$desc" "$flags"
@@ -277,7 +279,9 @@ doctor() {
   done
 
   if [ -f "$CONF" ]; then
-    ok "config: autostart=${TMUX_AUTOSTART:-0}, session=${TMUX_SESSION:-grid}, gh owner=${GH_ORG:-your account}, manager tests ${MANAGER_WHEN:-handoff}, ${MANAGER_MINUTES:-20} min (fix rounds: ${FIX_ROUND:-quick}, ${RECHECK_MINUTES:-10} min)"
+    local mgr="opt-in (spawn --manager)"
+    [ "${REVIEW_DEFAULT:-0}" = 1 ] && mgr="on for every launch"
+    ok "config: autostart=${TMUX_AUTOSTART:-0}, session=${TMUX_SESSION:-grid}, gh owner=${GH_ORG:-your account}, manager $mgr, tests at ${MANAGER_WHEN:-handoff}, ${MANAGER_MINUTES:-20} min (fix rounds: ${FIX_ROUND:-quick}, ${RECHECK_MINUTES:-10} min)"
     if [ "${MANAGER_WHEN:-handoff}" != every-turn ]; then
       if [ -f "$HOME/.claude/commands/handoff.md" ]; then ok "/handoff command installed"
       else meh "/handoff command missing (re-run install.sh); analysts can still hand off themselves"; fi
@@ -858,7 +862,7 @@ pick() {
   command -v fzf >/dev/null || die "fzf isn't installed. Pass folders as arguments instead."
   local DONE="[ Done: launch selected ]" sel picks p finished head="Base: $BASE"
   [ $GH -eq 1 ] && head="$head   (GitHub mode: auto-push on)"
-  [ $REVIEW -eq 0 ] && head="$head   (no manager)"
+  [ $REVIEW -eq 1 ] && head="$head   (with the manager)"
   [ -n "$SAVE" ] && head="$head   (saving as '$SAVE'; pick nothing to save just the base)"
   while true; do
     if [ ${#FOLDERS[@]} -eq 0 ]; then
@@ -1016,8 +1020,10 @@ if [ $GH -eq 1 ]; then
 fi
 
 # ---- Launch ------------------------------------------------------
-prefix=""
-[ $GH -eq 1 ] && prefix="export AGENT_GRID_AUTOPUSH=1; "
+# AGENT_GRID_PANE: Claude runs in a spawn pane, so the hook applies guards that hold with
+# or without the manager (COMMIT_BLOCK_PATTERN)
+prefix="export AGENT_GRID_PANE=1; "
+[ $GH -eq 1 ] && prefix="${prefix}export AGENT_GRID_AUTOPUSH=1; "
 [ $REVIEW -eq 1 ] && prefix="${prefix}export AGENT_GRID_REVIEW=1; "
 # Claude's own memory notes load into every later session in a folder; ANALYST_AUTO_MEMORY=0
 # turns them off for analysts too (setup and the manager never use them)
@@ -1025,11 +1031,15 @@ prefix=""
 
 tmux has-session -t "=$SESSION" 2>/dev/null && new=0 || new=1
 
-# The manager: one "manager" pane per session, whenever the agents run Claude
-uses_claude=0
-for c in "${CMDS[@]}"; do [[ "$c" == *claude* ]] && uses_claude=1; done
-[ $uses_claude -eq 0 ] && REVIEW=0
-if [ $REVIEW -eq 1 ]; then
+# The manager: one "manager" pane per session, whenever a managed agent runs Claude. A
+# folder with .agent-grid/review.md is always managed (the hook reviews it either way),
+# so it gets the manager pane and the [managed] mark even without --manager.
+managed() { [ $REVIEW -eq 1 ] || [ -f "$1/.agent-grid/review.md" ]; }
+any_managed=0
+for k in "${!DIRS[@]}"; do
+  [[ "${CMDS[$k]}" == *claude* ]] && managed "${DIRS[$k]}" && any_managed=1
+done
+if [ $any_managed -eq 1 ]; then
   mid=""
   if [ $new -eq 1 ]; then
     mid=$(tmux new-session -d -P -F '#{pane_id}' -s "$SESSION" -n manager -c "$BASE")
@@ -1063,7 +1073,7 @@ for k in "${!DIRS[@]}"; do
   fi
   tmux set -p -t "$id" @agent 1 2>/dev/null
   [ $GH -eq 1 ] && tmux set -p -t "$id" @autopush 1 2>/dev/null
-  [ $REVIEW -eq 1 ] && tmux set -p -t "$id" @review 1 2>/dev/null
+  [[ "$cmd" == *claude* ]] && managed "$dir" && tmux set -p -t "$id" @review 1 2>/dev/null
   [ -n "$label" ] && tmux set -p -t "$id" @label "$label" 2>/dev/null
 
   if [ -n "$cmd" ]; then

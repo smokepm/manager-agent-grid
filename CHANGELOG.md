@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.0 (2026-12-01)
+
+- **The manager is opt-in.** Plain `spawn` launches the grid without it; `spawn --manager` adds it for that launch, and `REVIEW_DEFAULT=1` in the config launches it every time, as before. A test reruns your processes and uses your Claude plan, so it's worth turning on for new logic or an unfamiliar folder, not for every run. `verify.sh` still runs without the manager, so deterministic checks keep working.
+- **Upgrading asks once.** Configs from earlier installs say `REVIEW_DEFAULT=1` because that was the default, so `install.sh` asks whether to keep the manager on. If not, saved workspaces that recorded it as on are switched off too (`spawn -w NAME --manager` still turns it on). New configs carry `CONFIG_VERSION=2`.
+- **Client data stays out of git without the manager too.** `COMMIT_BLOCK_PATTERN` only blocked an analyst's `git commit` in managed sessions, so with the manager off it would have stopped working for most launches. Now it applies in every pane spawn opens (they carry `AGENT_GRID_PANE=1`), managed or not. Claude sessions started outside spawn are unaffected.
+- **Folders with a `review.md` show it.** They were always reviewed, with or without the manager flag, but only got the **[managed]** mark and the manager pane when the manager was on. Now they get both either way.
+- `spawn --list` marks workspaces that launch the manager with `--manager`, the picker says "(with the manager)" when it's on, and `spawn --doctor` shows whether it's opt-in or on for every launch.
+
 ## 0.21.0 (2026-11-23)
 
 Shorter manager tests. One handoff kept its analyst waiting 1 hour 20 minutes: a 34-minute full test, a fix, then a second full test of the same work.
