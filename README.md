@@ -1,11 +1,11 @@
 # agent-grid
 
-Run several Claude Code agents side by side in tmux, one per folder, with a manager that oversees them: it tries to refute or break each analyst's work and sends problems back. Add `--gh` to also connect those folders to GitHub and auto-push Claude's code changes. Works on Linux (Fedora, Ubuntu/Debian) and on Windows through WSL.
+Run several Claude Code agents side by side in tmux, one per folder. Add `--manager` for a manager that oversees them: it tries to refute or break each analyst's work and sends problems back. Add `--gh` to also connect those folders to GitHub and auto-push Claude's code changes. Works on Linux (Fedora, Ubuntu/Debian) and on Windows through WSL.
 
 ```
 spawn                 pick folders, get a tmux grid with Claude running in each
 spawn --gh            same, plus connect each folder to GitHub and auto-push changes
-spawn --no-manager    same grid, without the manager
+spawn --manager       same grid, plus a manager that tests each analyst's finished work
 spawn --worktrees 3   three agents on one repo, each on its own branch
 spawn -w work         reopen a saved workspace
 spawn --overview      every agent's status at a glance; jump to the one that needs you
@@ -20,7 +20,7 @@ spawn --doctor        check that everything is set up
 - **Workspaces**: save a base folder, folder selection, and options under a name, and reopen them with one command.
 - **Status and notifications**: every pane shows **[working]**, **[needs you]**, **[done]**, or **[checks failed]**, the status bar counts them, and you get a desktop notification when an agent finishes or needs you.
 - **Self-verification**: put a check script in a folder's `.agent-grid/verify.sh`, and Claude can't finish a turn until it passes. Failures go back to Claude to fix, automatically.
-- **A manager with every launch**: analysts write a workflow for each process their code runs. When one finishes, the manager runs every workflow in a contained copy of the folder, runs your own checks (your tests, known-good outputs, and hidden checks only you can see), then a second Claude tries to refute or break the work. Real problems go back to the analyst, and nothing is pushed until the work survives.
+- **An optional manager, `spawn --manager`**: analysts write a workflow for each process their code runs. When one finishes, the manager runs every workflow in a contained copy of the folder, runs your own checks (your tests, known-good outputs, and hidden checks only you can see), then a second Claude tries to refute or break the work. Real problems go back to the analyst, and nothing is pushed until the work survives.
 - **Orchestration**: start every agent on the same prompt or on each folder's own `TASK.md`, message all agents at once, and see everything in one overview with live previews.
 - **Doctor**: one command that checks the whole setup and shows recent auto-push activity.
 - **Environment**: zsh with oh-my-zsh and Powerlevel10k, a themed tmux with handy key bindings, a Python venv (pandas, openpyxl, jupyter), Claude Code, the GitHub CLI, a Nerd Font, and VS Code terminal settings.
@@ -78,7 +78,8 @@ The first `spawn --gh` walks you through `gh auth login` if you haven't done it.
 | `spawn -b ~/projects` | Picker for folders under `~/projects` |
 | `spawn api web` | Open those folders directly, no picker |
 | `spawn --gh` | GitHub mode: connect the folders and auto-push Claude's changes |
-| `spawn --no-manager` | Launch without the manager (no reviews, no manager pane) |
+| `spawn --manager` | Launch with the manager (a manager pane, and reviews of each analyst's finished work) |
+| `spawn --no-manager` | Launch without it, when it's on in the config (`REVIEW_DEFAULT=1`) or a workspace |
 | `spawn --worktrees 3` | Three agents on the current repo, each on its own branch |
 | `spawn -r` | Resume each folder's last conversation (fresh Claude if none) |
 | `spawn -R` | Pick which past conversation to resume in each folder, with a preview |
@@ -191,7 +192,7 @@ Good checks compare outputs against known-good results: tests, a reconciliation 
 
 ### The manager
 
-Every `spawn` comes with a manager. You'll see a pane labeled **manager**, and agent panes marked **[managed]**. The agents doing the work are the analysts. The manager's only job is to refute or break their work.
+The manager is opt-in: launch with `spawn --manager`, or set `REVIEW_DEFAULT=1` in the config to launch it every time. You'll see a pane labeled **manager**, and agent panes marked **[managed]**. Without it, the grid still runs `verify.sh` (see Self-verification), so your deterministic checks keep working. The agents doing the work are the analysts. The manager's only job is to refute or break their work.
 
 Each review is done by a fresh Claude, started when an analyst hands off its finished work (see below). That's deliberate: a reviewer that sat through the analyst's reasoning tends to adopt it, while a fresh one sees only the work, your checks, and a written record of earlier rounds (see below). The manager pane is the shared view of all of it.
 
@@ -350,7 +351,7 @@ Test copies and saved reviews contain your project's data (which may be sensitiv
 
 Copies are private to your user. `spawn --clean` deletes every copy now.
 
-**Keeping client data out of git.** Set `COMMIT_BLOCK_PATTERN` to a regular expression for data that must never be committed, for example parcel numbers: `COMMIT_BLOCK_PATTERN='\b[0-9]{3}-[0-9]{3}-[0-9]{2,3}\b'`. In managed sessions, an analyst's `git commit` that would add matching text (in changed or new files) is blocked, and the analyst is told which files and why. `auto-commit` skips the commit the same way. `COMMIT_BLOCK_ALLOW` exempts lines such as made-up examples (`'999-999-'`).
+**Keeping client data out of git.** Set `COMMIT_BLOCK_PATTERN` to a regular expression for data that must never be committed, for example parcel numbers: `COMMIT_BLOCK_PATTERN='\b[0-9]{3}-[0-9]{3}-[0-9]{2,3}\b'`. In every pane spawn opens, with or without the manager, an analyst's `git commit` that would add matching text (in changed or new files) is blocked, and the analyst is told which files and why. `auto-commit` skips the commit the same way. `COMMIT_BLOCK_ALLOW` exempts lines such as made-up examples (`'999-999-'`).
 
 #### Watching a review
 
@@ -369,13 +370,13 @@ Every record in the input file must appear exactly once in the output.
 Never change the public functions in api.py; callers depend on them.
 ```
 
-A folder with a `review.md` is always managed, even with `--no-manager`. Put rules a computer can check in `checks.toml`, and anything else for the manager in `review.md`.
+A folder with a `review.md` is always managed, even without `--manager` (or with `--no-manager`): its pane is marked **[managed]** and the manager pane opens for it. Put rules a computer can check in `checks.toml`, and anything else for the manager in `review.md`.
 
 The manager pane shows each agent's status in plain words with its last result (for example "CHECKS READY: YOUR TURN" or "done ... last: passed: ..."), then recent workflow results, reviews, and checks for the folders on screen (entries for folders you've closed stay in the log but drop off the pane), and the latest findings. Press `o` for the overview, `r` to open the latest findings in full, `q` to close it. Reviews are saved in `~/.local/state/agent-grid/reviews/`. To test a folder by hand, without an analyst, run `spawn --test ~/projects/reports`.
 
 #### Costs and limits
 
-A test reruns your processes several times and uses your Claude plan, so expect several minutes and some usage per handoff (or per changed turn, with `MANAGER_WHEN=every-turn`). `WORKFLOW_TIMEOUT` caps each run. The manager gets `MANAGER_MINUTES` for a full test and `RECHECK_MINUTES` for a fix round, never more than `TEST_TIMEOUT`. For a faster, less thorough manager, set `REVIEW_MODEL=sonnet`. For a folder on a Windows drive whose workflows don't use Excel, `WORKFLOW_SANDBOX=~/.cache/agent-grid` makes the test copies on the Linux side, which is much faster. To make the manager opt-in, set `REVIEW_DEFAULT=0` and launch with `spawn --manager` when you want it.
+A test reruns your processes several times and uses your Claude plan, so expect several minutes and some usage per handoff (or per changed turn, with `MANAGER_WHEN=every-turn`). `WORKFLOW_TIMEOUT` caps each run. The manager gets `MANAGER_MINUTES` for a full test and `RECHECK_MINUTES` for a fix round, never more than `TEST_TIMEOUT`. For a faster, less thorough manager, set `REVIEW_MODEL=sonnet`. For a folder on a Windows drive whose workflows don't use Excel, `WORKFLOW_SANDBOX=~/.cache/agent-grid` makes the test copies on the Linux side, which is much faster. That's why it's opt-in: launch with `spawn --manager` when the work is worth it, such as new logic or a folder you haven't checked before.
 
 ### Orchestration
 
@@ -427,7 +428,7 @@ Settings live in `~/.config/agent-grid/config`; workspaces in `~/.config/agent-g
 | `NOTIFY` | `1` (default) sends desktop notifications, `0` doesn't |
 | `VERIFY_MAX` | How many times a failing check goes back to Claude (default 3) |
 | `VERIFY_TIMEOUT` | Seconds a check may run (default 600) |
-| `REVIEW_DEFAULT` | `1` (default) launches the manager with every spawn, `0` makes it opt-in |
+| `REVIEW_DEFAULT` | `0` (default): the manager is opt-in (`spawn --manager`). `1` launches it with every spawn |
 | `MANAGER_WHEN` | `handoff` (default): the manager tests once the analyst hands off its finished work. `every-turn`: it tests every turn that changed something |
 | `REVIEW_MAX` | Rounds the manager's findings go back to the analyst (default 2) |
 | `MANAGER_GRADING` | `1` (default): only BLOCKING findings fail a test; HARDENING ones are listed for later. `0`: any finding fails it |
@@ -468,7 +469,7 @@ The tools and configs are linked from this repo, so:
 git -C ~/agent-grid pull && bash ~/agent-grid/install.sh
 ```
 
-Re-running keeps your answers, doesn't duplicate anything, and removes links to tools that no longer exist. `spawn --version` shows what you're on; see [CHANGELOG.md](CHANGELOG.md).
+Re-running keeps your answers, doesn't duplicate anything, and removes links to tools that no longer exist. Updating from before 0.22.0, it asks once whether to keep launching the manager with every spawn, since it's opt-in now. `spawn --version` shows what you're on; see [CHANGELOG.md](CHANGELOG.md).
 
 ## Uninstall
 
@@ -489,7 +490,7 @@ Start with `spawn --doctor`. It names the problem and the fix for most of these.
 | A pane doesn't auto-push | Only panes launched with `--gh` push (look for **[auto-push]** on the border). `spawn --doctor` shows what the hook did |
 | No status labels, notifications, or workflow tests | Re-run `install.sh` (it raises the hook time limit for workflow tests), restart Claude sessions that were open before install (hooks load at startup), then check `spawn --doctor` |
 | A check keeps sending Claude back | Run `.agent-grid/verify.sh` yourself to see the failure. `VERIFY_MAX` caps the retries |
-| The manager flags something you disagree with | Press `r` in the manager pane to read it, tell the agent why it's fine, or launch with `--no-manager` |
+| The manager flags something you disagree with | Press `r` in the manager pane to read it, tell the agent why it's fine, or launch without `--manager` |
 | Turns keep coming back about a missing workflow | The analyst changed code without a workflow. Ask it to write `.agent-grid/workflows/<name>/` (see The manager) |
 | A workflow passes for the analyst but fails for the manager | It probably depends on something outside the folder, or on `.git`/a venv that isn't copied. Open `<folder>-last-failed` in the temp folder and run its `run.sh` |
 | "couldn't finish testing" | Raise `TEST_TIMEOUT` or `WORKFLOW_TIMEOUT`, or split a long run into smaller workflows |

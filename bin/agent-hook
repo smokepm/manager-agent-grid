@@ -1275,9 +1275,15 @@ d="${CLAUDE_PROJECT_DIR:-$(jget .cwd)}"
 setup_dir "${d:-$PWD}"
 
 # Runs before every tool call in every Claude session, so it returns fast when the
-# session isn't a managed analyst
+# session isn't a managed analyst. Keeping client data out of git doesn't depend on the
+# manager, so every spawn pane (AGENT_GRID_PANE=1) gets that guard, managed or not.
 if [ "$event" = PreToolUse ]; then
-  [ "${AGENT_GRID_SETUP:-0}" = 1 ] || ! review_enabled || pre_tool
+  if [ "${AGENT_GRID_SETUP:-0}" != 1 ]; then
+    if review_enabled; then pre_tool
+    elif [ -n "${COMMIT_BLOCK_PATTERN:-}" ] && [ "${AGENT_GRID_PANE:-0}" = 1 ] && [ "$(jget .tool_name)" = Bash ]; then
+      c=$(jget .cwd); commit_guard "$(jget .tool_input.command)" "${c:-$DIR}"
+    fi
+  fi
   exit 0
 fi
 
