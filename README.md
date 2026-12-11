@@ -1,6 +1,13 @@
 # agent-grid
 
-Run several Claude Code agents side by side in tmux, one per folder. Add `--manager` for a manager that oversees them: it tries to refute or break each analyst's work and sends problems back. Add `--gh` to also connect those folders to GitHub and auto-push Claude's code changes. Works on Linux (Fedora, Ubuntu/Debian) and on Windows through WSL.
+[![shellcheck](https://github.com/smokepm/manager-agent-grid/actions/workflows/shellcheck.yml/badge.svg)](https://github.com/smokepm/manager-agent-grid/actions/workflows/shellcheck.yml)
+![version](https://img.shields.io/badge/version-0.23.0-61afef)
+![license](https://img.shields.io/badge/license-MIT-98c379)
+![platform](https://img.shields.io/badge/runs%20on-Linux%20%7C%20WSL-c678dd)
+
+Run several Claude Code agents side by side in tmux, one per folder. Give each folder a queue of tasks and its agent works through them in order. Add `--manager` for a manager that oversees them: it tries to refute or break each analyst's work and sends problems back before the next task starts. Add `--gh` to also connect those folders to GitHub and auto-push Claude's code changes. Works on Linux (Fedora, Ubuntu/Debian) and on Windows through WSL.
+
+<p align="center"><img src="docs/demo.svg" alt="spawn opens with its logo, then three folders are picked to open as agents" width="820"></p>
 
 ```
 spawn                 pick folders, get a tmux grid with Claude running in each
@@ -9,6 +16,7 @@ spawn --manager       same grid, plus a manager that tests each analyst's finish
 spawn --worktrees 3   three agents on one repo, each on its own branch
 spawn -w work         reopen a saved workspace
 spawn --overview      every agent's status at a glance; jump to the one that needs you
+spawn --queue add "…" give a folder's agent its next task; it starts when the last one is done
 spawn --doctor        check that everything is set up
 ```
 
@@ -21,7 +29,9 @@ spawn --doctor        check that everything is set up
 - **Status and notifications**: every pane shows **[working]**, **[needs you]**, **[done]**, or **[checks failed]**, the status bar counts them, and you get a desktop notification when an agent finishes or needs you.
 - **Self-verification**: put a check script in a folder's `.agent-grid/verify.sh`, and Claude can't finish a turn until it passes. Failures go back to Claude to fix, automatically.
 - **An optional manager, `spawn --manager`**: analysts write a workflow for each process their code runs. When one finishes, the manager runs every workflow in a contained copy of the folder, runs your own checks (your tests, known-good outputs, and hidden checks only you can see), then a second Claude tries to refute or break the work. Real problems go back to the analyst, and nothing is pushed until the work survives.
+- **A task queue per folder**: list the tasks in `.agent-grid/queue.md` and the agent works through them in order, each in a fresh conversation. With the manager on, a task has to pass before the next one starts.
 - **Orchestration**: start every agent on the same prompt or on each folder's own `TASK.md`, message all agents at once, and see everything in one overview with live previews.
+- **Token use per agent**: each pane shows what its folder used today, and `spawn --stats` breaks it down by folder, including the manager's tests.
 - **Doctor**: one command that checks the whole setup and shows recent auto-push activity.
 - **Environment**: zsh with oh-my-zsh and Powerlevel10k, a themed tmux with handy key bindings, a Python venv (pandas, openpyxl, jupyter), Claude Code, the GitHub CLI, a Nerd Font, and VS Code terminal settings.
 - **WSL extra**: `winpy` runs Windows Python, for scripts that need Windows-only libraries like win32com or xlwings.
@@ -94,7 +104,8 @@ The first `spawn --gh` walks you through `gh auth login` if you haven't done it.
 | `spawn --test [DIR]` | Run the manager's test on a folder now |
 | `spawn --watch [DIR]` | Follow the manager's reviews of a folder live |
 | `spawn --findings [DIR]` | A folder's open findings: everything found since its last passing test, including findings handed to you |
-| `spawn --stats [DAYS]` | Per folder, the last 7 days (or DAYS): handoffs, passes, send-backs, times it came to you, median wait, check coverage |
+| `spawn --stats [DAYS]` | Per folder, the last 7 days (or DAYS): handoffs, passes, send-backs, times it came to you, median wait, check coverage, and tokens used (analysts and manager) |
+| `spawn --queue [DIR]` | A folder's task queue: show it, `add TEXT`, `edit`, `pause`, `resume`, or `next` (see [The queue](#the-queue)) |
 | `spawn --setup [DIR]` | Have Claude set up a folder's checks, with a summary for you to confirm |
 | `spawn --hidden [DIR]` | Your hidden checks for a folder, kept outside it |
 | `agent-check init` | Start a folder's `checks.toml` by hand |
@@ -170,6 +181,8 @@ Every agent pane reports what it's doing on its border:
 | **[done]** | Finished its turn |
 | **[checks failed]** | Verification still failed after `VERIFY_MAX` tries, handed back to you |
 | **[manager flagged]** | Handed back to you: the manager still sees problems after `REVIEW_MAX` rounds, the analyst stopped without writing a workflow it was asked for, your hidden checks failed, or the manager couldn't test safely |
+| **[task 2/5]** | The folder's queue: task 2 of 5 is in progress. **[next 3/5 paused]** or **[next 3/5 waiting]** when the next one is held (see [The queue](#the-queue)) |
+| **[1.2M tokens today]** | Tokens this folder's agents and its manager tests used today: fresh input, cache reads, and output together. `spawn --stats` breaks them down |
 
 The tmux status bar counts them (e.g. `2 need you  3 done`). When an agent finishes or needs you and you're not looking at its pane, you get a desktop notification (Windows toast on WSL, `notify-send` on Linux). Turn notifications off with `NOTIFY=0` in the config.
 
@@ -390,6 +403,34 @@ spawn --overview                            # status + live preview; Enter jumps
 
 A per-folder `TASK.md` works like a spec: the goal, the inputs, what "done" looks like, and how to check it. Folders without one start with a normal, empty Claude.
 
+### The queue
+
+Give a folder a list of tasks and its agent works through them one after another, without you starting each one. The tasks live in the folder's `.agent-grid/queue.md`, one per line:
+
+```markdown
+- [x] Build the FY 2026-27 roll from the county extract
+- [ ] Reconcile the roll to the approved budget
+  Flag any difference over $1, with the parcels behind it.
+- [ ] Write the summary for the checker
+```
+
+Indented lines under a task belong to it. When a task is finished, it's checked off and the next one starts in a fresh conversation (`/clear`), so context doesn't pile up; the analyst keeps `NOTES.md` current so nothing is lost between tasks.
+
+**When a task counts as finished.** Each task is sent with an instruction to end the reply with a `HANDOFF:` line once it's done. With the manager on, the task also has to pass its test, after any fix rounds, so the next task never starts on top of work that failed. Without the manager, the folder's `verify.sh` (if any) has to pass. If the analyst needs your answer, it asks and stops without the line, and the queue waits. If the manager hands the work to you, the queue waits until it passes.
+
+**You stay in charge.** Before the next task starts, the pane border counts down (`QUEUE_DELAY`, default 10 seconds). If you type in the pane meanwhile, your turn wins and the next task starts when it ends.
+
+```bash
+spawn --queue                     # this folder's queue: done, now, and next
+spawn --queue ~/projects/reports add "Add a summary of what changed since last month"
+spawn --queue edit                # add, reword, or reorder tasks in $EDITOR
+spawn --queue pause               # the current task finishes; the next one waits
+spawn --queue resume              # go on (starts the next task now if the agent is idle)
+spawn --queue next                # you've finished the current task yourself: check it off, start the next
+```
+
+When spawn opens a folder in a new conversation and its queue has tasks left, the agent starts on the next one. Resumed conversations (`-r`, or a pick in `-R`) aren't given a task. You get a notification when a folder's whole queue is done. spawn waits for Claude to be idle (from `claude agents --json`) before it types anything into a pane.
+
 ### tmux keys
 
 Press `Ctrl+b`, release, then:
@@ -455,6 +496,8 @@ Settings live in `~/.config/agent-grid/config`; workspaces in `~/.config/agent-g
 | `WORKFLOW_KEEP_DAYS` | Days a failed copy is kept (default 3) |
 | `REVIEW_KEEP_DAYS` | Days saved reviews are kept (default 30) |
 | `PICK_SESSIONS` | `1` asks which past conversation to resume in each folder on every launch (like `-R`); `0` (default) only with `-R` |
+| `BANNER` | `1` (default) shows the spawn logo at launch, one color per letter; `0` hides it. `NO_COLOR` prints it without color |
+| `QUEUE_DELAY` | Seconds between a finished task and the next one in the queue (default 10), so you can step in |
 | `AUTO_IMPORT_DESKTOP` | WSL: `1` (default) brings Claude Desktop sessions over before `-R` and `-r`; `0` only with `spawn --import-desktop` |
 | `ANALYST_AUTO_MEMORY` | `1` (default) leaves Claude's auto memory on for analysts; `0` turns it off. Setup sessions and the manager always run without it |
 | `WIN_PY` | WSL only: Windows `python.exe` used by `winpy` |
