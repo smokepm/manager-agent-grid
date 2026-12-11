@@ -18,6 +18,8 @@
 #     Claude tries to refute or break the work. The analyst waits for the verdict, and
 #     problems go straight back to it.
 #   - Stop, step 3: auto-push in `spawn --gh` sessions, only after checks and the manager pass
+#   - Stop, step 4: the queue (.agent-grid/queue.md): a finished task is checked off and the
+#     next starts in a fresh conversation. Each turn also records the session's tokens.
 #   - Setup sessions (spawn --setup) only update the pane's status; they're never reviewed
 # The hook prints nothing, except a block decision when something fails, and a short
 # briefing at the start of a managed session.
@@ -25,6 +27,7 @@
 # Command line (used by spawn):
 #   agent-hook --test DIR               test a folder now, in the foreground; prints the result
 #   agent-hook --clean                  delete every test copy
+#   agent-hook --queue ACTION DIR [TEXT]  the folder's queue (spawn --queue)
 
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/agent-grid/config"
 # shellcheck disable=SC1090
@@ -439,6 +442,7 @@ prune() {   # test copies and saved reviews hold client data; don't keep them fo
   [ -d "$SROOT" ] && find "$SROOT" -mindepth 1 -maxdepth 1 -type d -mtime +"$days" -exec rm -rf {} + 2>/dev/null
   find "$STATE/reviews" -type f -mtime +"${REVIEW_KEEP_DAYS:-30}" -delete 2>/dev/null
   find "$STATE" -maxdepth 1 \( -name 'live-*.log' -o -name 'rounds-*.md' \) -mtime +"${REVIEW_KEEP_DAYS:-30}" -delete 2>/dev/null
+  find "$STATE/usage" -maxdepth 1 -name '*.tsv' -mtime +90 -delete 2>/dev/null
   return 0
 }
 
@@ -828,6 +832,7 @@ run_test() {
           --allowedTools "$tools" 2>&1 ) \
     | tee "$stream" >> "$(LIVE)"
   rc=${PIPESTATUS[1]}
+  record_manager_usage "$stream"
   out=$(jq -Rr 'fromjson? | select(.type? == "result") | .result // empty' "$stream" 2>/dev/null)
   # Not stream-json at all (an older Claude): use the raw text. Stream-json with no
   # final answer means the manager didn't finish, so it stays empty and counts as that.
@@ -1074,6 +1079,7 @@ show_context() {
   CTX_K=$(tail -n 200 "$tp" | jq -r 'select(.type? == "assistant" and .message.usage != null) | .message.usage
             | (.input_tokens // 0) + (.cache_read_input_tokens // 0) + (.cache_creation_input_tokens // 0)' 2>/dev/null \
           | tail -n 1 | awk '{ printf "%d", $1 / 1000 }')
+  ( record_usage "$tp" </dev/null >/dev/null 2>&1 & )
   [ -n "$CTX_K" ] || return 0
   tmux set -p -t "$pane" @ctx "$CTX_K" 2>/dev/null
   if [ "$CTX_K" -ge "${CONTEXT_WARN_K:-200}" ]; then tmux set -p -t "$pane" @ctx_warn 1 2>/dev/null
@@ -1088,9 +1094,218 @@ finished_turn() {   # not tested: the analyst is still working
   fi
 }
 
+# ---- Usage per agent ---------------------------------------------
+# Tokens per Claude session, from its transcript: fresh input (input + cache writes), cache
+# reads, and output. One file per session under usage/ (and one per manager test), so
+# spawn --stats can add them up per folder. The pane border shows the folder's total today.
+USAGE_DIR="$STATE/usage"
+fmt_tokens() { awk -v n="$1" 'BEGIN { if (n >= 1e6) printf "%.1fM", n / 1e6; else if (n >= 1e3) printf "%dk", n / 1e3; else printf "%d", n }'; }
+record_usage() {   # $1 = transcript; runs in the background after each finished turn
+  local tp="$1" totals
+  [ -n "$session" ] && [ -f "$tp" ] || return 0
+  # A reply can be written in several lines that repeat its usage: count each message once
+  totals=$(jq -r 'select(.type? == "assistant" and .message.usage != null) | .message as $m | $m.usage
+             | [$m.id // "", (.input_tokens // 0) + (.cache_creation_input_tokens // 0), (.cache_read_input_tokens // 0), (.output_tokens // 0)] | @tsv' \
+             "$tp" 2>/dev/null \
+           | awk -F '\t' '{ f[$1] = $2; c[$1] = $3; o[$1] = $4 } END { for (k in f) { F += f[k]; C += c[k]; O += o[k] } printf "%d\t%d\t%d", F, C, O }')
+  [ -n "$totals" ] || return 0
+  mkdir -p "$USAGE_DIR"
+  printf 'analyst\t%s\t%s\n' "$DIR" "$totals" > "$USAGE_DIR/$session.tsv"
+  usage_label
+}
+record_manager_usage() {   # $1 = the manager's stream-json output
+  local u; u=$(jq -Rr 'fromjson? | select(.type? == "result") | .usage // empty
+                 | [(.input_tokens // 0) + (.cache_creation_input_tokens // 0), (.cache_read_input_tokens // 0), (.output_tokens // 0)] | @tsv' "$1" 2>/dev/null | tail -n 1)
+  [ -n "$u" ] || return 0
+  mkdir -p "$USAGE_DIR"
+  printf 'manager\t%s\t%s\n' "$DIR" "$u" > "$USAGE_DIR/manager-$(date +%Y%m%d-%H%M%S)-$$.tsv"
+  usage_label
+}
+usage_label() {   # the folder's tokens today (its analysts and the manager) on the pane border
+  [ -n "$pane" ] || return 0
+  local n; n=$(find "$USAGE_DIR" -maxdepth 1 -name '*.tsv' -newermt "$(date +%Y-%m-%d)" -exec cat {} + 2>/dev/null \
+               | awk -F '\t' -v d="$DIR" '$2 == d { n += $3 + $4 + $5 } END { printf "%d", n }')
+  [ "${n:-0}" -gt 0 ] && tmux set -p -t "$pane" @usage "$(fmt_tokens "$n")" 2>/dev/null
+  return 0
+}
+
+# ---- The queue ---------------------------------------------------
+# .agent-grid/queue.md holds a folder's tasks, one per "- [ ]" line; indented lines under a
+# task belong to it. When a task is finished (the analyst's HANDOFF line, and the manager's
+# pass when it's on), it's checked off and the next one starts in a fresh conversation.
+QUEUE() { echo "$AG/queue.md"; }
+QCUR() { echo "$STATE/queue-$KEY.current"; }     # the first line of the task in progress
+QPAUSE() { echo "$STATE/queue-$KEY.paused"; }
+QWAIT() { echo "$STATE/queue-$KEY.waiting"; }    # a next task that couldn't start yet
+QUEUE_HEAD='<!-- spawn queue: one task per "- [ ]" line, run in order. Indented lines under a task belong to it.
+     Finished tasks are checked off. spawn --queue shows where it stands; pause, resume, or edit it there. -->'
+
+queue_tasks() {   # one line per task: state ("x" done, " " to do) <tab> first line <tab> all of it (\037 between lines)
+  [ -f "$(QUEUE)" ] || return 0
+  awk 'function flush() { if (have) printf "%s\t%s\t%s\n", st, first, all; have = 0 }
+    /^[-*] \[[ xX]\] / { flush(); st = (substr($0, 4, 1) == " ") ? " " : "x"; first = substr($0, 7); sub(/[ \t\r]+$/, "", first)
+                         all = first; have = (first != ""); next }
+    have && /^([ ][ ]|\t)/ { line = $0; sub(/^[ \t]+/, "", line); sub(/\r$/, "", line); all = all "\037" line; next }
+    { flush() }
+    END { flush() }' "$(QUEUE)"
+}
+queue_count() { queue_tasks | awk -F '\t' -v w="$1" 'w == "all" || $1 == w { n++ } END { print n + 0 }'; }
+queue_mark_done() {   # $1 = the task's first line
+  local tmp; tmp="$(QUEUE).tmp-$$"
+  awk -v t="$1" '!done && /^[-*] \[ \] / { f = substr($0, 7); sub(/[ \t\r]+$/, "", f)
+                   if (f == t) { $0 = substr($0, 1, 3) "x" substr($0, 5); done = 1 } } { print }' "$(QUEUE)" > "$tmp" \
+    && mv "$tmp" "$(QUEUE)"
+}
+queue_label() {   # "task 2/5" on the pane border, "paused" or "waiting" when it is
+  [ -n "$pane" ] || return 0
+  local total ndone label=""
+  total=$(queue_count all); ndone=$(queue_count x)
+  if [ "$total" -gt 0 ] && [ "$ndone" -lt "$total" ]; then
+    if [ -s "$(QCUR)" ]; then label="task $((ndone + 1))/$total"; else label="next $((ndone + 1))/$total"; fi
+    [ -f "$(QPAUSE)" ] && label="$label paused"
+    [ -f "$(QWAIT)" ] && [ ! -f "$(QPAUSE)" ] && label="$label waiting"
+  fi
+  if [ -n "$label" ]; then tmux set -p -t "$pane" @queue "$label" 2>/dev/null; else tmux set -pu -t "$pane" @queue 2>/dev/null; fi
+  return 0
+}
+queue_prompt() {   # $1 = task number, $2 = total, $3 = the task (\037 between lines)
+  local text; text=$(printf '%s' "$3" | tr '\037' '\n')
+  printf 'Task %s of %s from this folder'"'"'s queue (.agent-grid/queue.md):\n\n%s\n\n' "$1" "$2" "$text"
+  if review_enabled || [ "$(tmux show -pqv -t "$pane" @review 2>/dev/null)" = 1 ]; then printf 'When this task is finished, hand off as usual, ending your reply with this line exactly:\nHANDOFF: ready for the manager\n'
+  else printf 'When this task is finished, end your reply with this line exactly:\nHANDOFF: task done\n'; fi
+  printf 'If you need the user'"'"'s answer before you can finish, ask and stop without that line: the queue waits for you. Keep NOTES.md current, because the next task starts in a fresh conversation. The queue file belongs to the user: don'"'"'t edit it.'
+}
+
+# The Claude session running in $pane: idle, busy, or nothing when it can't be told
+claude_state() {
+  local pp pid st p
+  pp=$(tmux display -p -t "$pane" '#{pane_pid}' 2>/dev/null) || return 0
+  while IFS=$'\t' read -r pid st; do
+    p="$pid"
+    while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
+      [ "$p" = "$pp" ] && { echo "$st"; return 0; }
+      p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+    done
+  done < <("$(claude_bin)" agents --json 2>/dev/null | jq -r '.[]? | select(.kind == "interactive") | "\(.pid)\t\(.status)"' 2>/dev/null)
+}
+wait_idle() {   # $1 = seconds; 0 once Claude in $pane is idle
+  local end=$((SECONDS + $1)) st
+  while [ $SECONDS -lt "$end" ]; do
+    tmux display -p -t "$pane" '#{pane_id}' >/dev/null 2>&1 || return 1   # the pane closed
+    st=$(claude_state)
+    [ "$st" = idle ] && return 0
+    sleep 2
+  done
+  return 1
+}
+queue_wait() {   # $1 = why; the next task starts at the next finished turn, or with spawn --queue resume
+  touch "$(QWAIT)"; log "queue: the next task waits: $1"; queue_label
+}
+
+# Type the next task into the pane. $1 = fresh: start a new conversation first (/clear).
+queue_send() {
+  local fresh="$1" next total n first all st
+  [ -f "$(QPAUSE)" ] && { queue_label; return 0; }
+  # One sender per folder at a time, so a resume during a countdown can't start two tasks
+  exec 9>"$STATE/queue-$KEY.lock"; flock -n 9 || return 0
+  wait_idle "${2:-600}" || { queue_wait "Claude in the pane didn't become idle"; return 1; }
+  if [ "$fresh" = fresh ] && [ "${QUEUE_DELAY:-10}" -gt 0 ] 2>/dev/null; then
+    tmux set -p -t "$pane" @queue "next task in ${QUEUE_DELAY:-10}s" 2>/dev/null
+    sleep "${QUEUE_DELAY:-10}"
+  fi
+  # Anything you did meanwhile wins: a pause, a new turn, or an edit to the queue
+  [ -f "$(QPAUSE)" ] && { queue_label; return 0; }
+  st=$(get_status); case "$st" in done|idle|"") ;; *) queue_wait "you're working in the pane"; return 1 ;; esac
+  [ "$(claude_state)" = idle ] || { queue_wait "Claude in the pane is busy"; return 1; }
+  next=$(queue_tasks | awk -F '\t' '$1 == " " { print; exit }')
+  [ -n "$next" ] || { rm -f "$(QCUR)" "$(QWAIT)"; queue_label; return 0; }
+  first=$(printf '%s' "$next" | cut -f2); all=$(printf '%s' "$next" | cut -f3-)
+  total=$(queue_count all); n=$(( $(queue_count x) + 1 ))
+  if [ "$fresh" = fresh ]; then
+    tmux send-keys -t "$pane" "/clear" Enter
+    sleep 2; wait_idle 60 || { queue_wait "the fresh conversation didn't start"; return 1; }
+  fi
+  printf '%s\n' "$first" > "$(QCUR)"; rm -f "$(QWAIT)"
+  queue_prompt "$n" "$total" "$all" | tmux load-buffer -b agent-grid-queue - \
+    && tmux paste-buffer -p -d -b agent-grid-queue -t "$pane" && sleep 1 && tmux send-keys -t "$pane" Enter
+  queue_label
+  log "queue: started task $n of $total: $first"
+}
+
+# After a finished turn. $1 = 1 when the turn finished a task (handed off, and passed).
+queue_after_stop() {
+  [ -f "$(QUEUE)" ] || return 0
+  if [ "$1" = 1 ]; then
+    if [ -s "$(QCUR)" ]; then
+      queue_mark_done "$(cat "$(QCUR)")"; log "queue: finished: $(cat "$(QCUR)")"; rm -f "$(QCUR)"
+    fi
+  elif [ ! -f "$(QWAIT)" ] || [ -s "$(QCUR)" ]; then
+    queue_label; return 0
+  fi
+  if [ "$(queue_count " ")" -eq 0 ]; then
+    rm -f "$(QWAIT)"; queue_label
+    [ "$1" = 1 ] && [ "$(queue_count all)" -gt 0 ] && { notify "$name: queue finished" "All $(queue_count all) tasks are done."; log "queue: all tasks done"; }
+    return 0
+  fi
+  [ -f "$(QPAUSE)" ] && { queue_label; return 0; }
+  [ -n "$pane" ] || { queue_wait "no spawn pane for this folder"; return 0; }
+  # The hook must return before anything is typed, so the next task starts in the background
+  setsid "$SELF" --queue-send "$DIR" "$pane" "$$" </dev/null >/dev/null 2>&1 &
+}
+
+# spawn --queue [DIR] [show|add TEXT|edit|pause|resume|next]
+queue_cmd() {   # $1 = action, $2 = text
+  local q; q=$(QUEUE)
+  case "$1" in
+    add)
+      [ -n "$2" ] || { echo "Add what? spawn --queue DIR add \"the task\""; return 2; }
+      mkdir -p "$AG"; [ -f "$q" ] || printf '%s\n\n' "$QUEUE_HEAD" > "$q"
+      printf -- '- [ ] %s\n' "$2" >> "$q"; echo "Added as task $(queue_count all) of $(basename "$DIR")'s queue."
+      queue_label; return 0 ;;
+    edit)
+      mkdir -p "$AG"; [ -f "$q" ] || printf '%s\n\n' "$QUEUE_HEAD" > "$q"
+      "${EDITOR:-nano}" "$q"; queue_label; return 0 ;;
+    pause) touch "$(QPAUSE)"; queue_label; echo "Paused. The current task finishes; the next waits for: spawn --queue resume"; return 0 ;;
+    resume|start|next)
+      [ -f "$q" ] || { echo "No queue in $(basename "$DIR") yet. Add a task: spawn --queue add \"the task\""; return 2; }
+      rm -f "$(QPAUSE)"
+      if [ "$1" = next ] && [ -s "$(QCUR)" ]; then
+        [ "$(claude_state)" = busy ] && { echo "The agent is still working. Let it finish, or pause the queue."; return 2; }
+        queue_mark_done "$(cat "$(QCUR)")"; log "queue: you marked it finished: $(cat "$(QCUR)")"; rm -f "$(QCUR)"
+      fi
+      if [ -s "$(QCUR)" ]; then queue_label; echo "Resumed. Task $(( $(queue_count x) + 1 )) is still in progress; the next starts when it's done."; return 0; fi
+      [ "$(queue_count " ")" -gt 0 ] || { queue_label; echo "Nothing left to do in the queue."; return 0; }
+      [ -n "$pane" ] || { echo "No spawn pane is open for $(basename "$DIR"). Open one with: spawn $(printf '%q' "$DIR")"; return 2; }
+      if [ "$(claude_state)" = idle ]; then
+        QUEUE_DELAY=0 queue_send fresh 30 && echo "Started the next task in $name."
+      else
+        queue_wait "the agent was busy when you resumed"; echo "The agent is busy. The next task starts when its turn ends."
+      fi
+      return 0 ;;
+    show|"")
+      if [ ! -f "$q" ]; then
+        echo "No queue in $(basename "$DIR") yet."
+        echo "Add tasks with: spawn --queue $(printf '%q' "$DIR") add \"the task\"   (or edit $q)"; return 0
+      fi
+      local cur state; cur=$(cat "$(QCUR)" 2>/dev/null)
+      if [ "$(queue_count " ")" -eq 0 ]; then state="finished"
+      elif [ -f "$(QPAUSE)" ]; then state="paused"
+      elif [ -n "$cur" ]; then state="task $(( $(queue_count x) + 1 )) in progress"
+      elif [ -f "$(QWAIT)" ]; then state="the next task starts when the agent's turn ends"
+      else state="not started: spawn opens it on the next task, or run spawn --queue resume"; fi
+      printf '\033[1mQueue for %s\033[0m (%s, %s of %s done)\n%s\n\n' "$(basename "$DIR")" "$state" "$(queue_count x)" "$(queue_count all)" "${q/#$HOME/$TILDE}"
+      queue_tasks | awk -F '\t' -v cur="$cur" '{ n++; m = ($1 == "x") ? "\033[32mdone\033[0m " : ($2 == cur ? "\033[1;34mnow\033[0m  " : "     ")
+                                                   printf "  %2d  %s %s\n", n, m, $2 }'
+      return 0 ;;
+    *) echo "Unknown queue action '$1'. Use: show, add TEXT, edit, pause, resume, next"; return 2 ;;
+  esac
+}
+
 # ---- Stop --------------------------------------------------------
 handle_stop() {
-  local rc; TESTED=0
+  local rc handed=0; TESTED=0
+  # A task is finished when the analyst hands off (and, with the manager, the work passes)
+  { [ -f "$(HANDOFF_FLAG)" ] || handed_off_now; } && handed=1
   capture_reply
   show_context
 
@@ -1111,7 +1326,7 @@ handle_stop() {
       touch "$(HANDOFF_FLAG)"
       log "manager: the analyst handed off; testing"
     else
-      finished_turn; return
+      finished_turn; queue_after_stop 0; return
     fi
   fi
 
@@ -1128,6 +1343,7 @@ handle_stop() {
   if [ "$TESTED" = 1 ] && changed_since "$STATE/started-$KEY"; then
     log "manager: not pushing; the folder changed while it was being tested, so the next test covers it"
   else auto_push; fi
+  queue_after_stop "$handed"
 }
 
 BRIEFING_HANDOFF='agent-grid: you are an analyst agent with a manager. Work through the whole task at your own pace: the manager does not check each turn. When the task is finished (not after each step), hand off: make sure every process your code runs has an up-to-date workflow (below), if .agent-grid/checks.toml exists run each workflow'"'"'s run.sh and then agent-check from the folder root and fix anything that fails (the manager runs the same checks first, so a failure there costs a whole round), give a short summary of what you changed and anything you are unsure of, and end your reply with this line exactly:
@@ -1255,6 +1471,16 @@ case "${1:-}" in
     echo "REPORT: $RESULT_FILE"
     log "manager: tested from the command line, $RESULT"
     [ "$RESULT" = PASS ]; exit $? ;;
+  --queue)        # ACTION DIR [TEXT]: spawn --queue
+    setup_dir "${3:-.}"; find_pane; pane_name
+    queue_cmd "${2:-show}" "${4:-}"; exit $? ;;
+  --queue-send)   # DIR PANE HOOK_PID: the next task, once the hook that asked for it has returned
+    setup_dir "$2"; pane="$3"; pane_name
+    while kill -0 "$4" 2>/dev/null; do sleep 1; done
+    queue_send fresh; exit 0 ;;
+  --queue-kick)   # DIR PANE: spawn just opened the pane; the first task, once Claude is ready
+    setup_dir "$2"; pane="$3"; pane_name
+    queue_send "" 180; exit 0 ;;
   --clean)
     for d in "${WORKFLOW_SANDBOX:-}" "${TMPDIR:-/tmp}/agent-grid-$(id -u)" "${WIN_HOME:+$WIN_HOME/AppData/Local/Temp/agent-grid}"; do
       [ -n "$d" ] && [ -d "$d" ] && rm -rf "$d" && echo "Deleted $d"

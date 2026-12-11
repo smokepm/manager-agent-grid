@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.23.0 (2026-12-11)
+
+- **A task queue per folder.** Put tasks in `.agent-grid/queue.md`, one `- [ ]` line each, and the agent works through them in order. A task is finished when the analyst ends its reply with a `HANDOFF:` line and, with the manager on, the work passes its test. It's checked off, and after a short countdown (`QUEUE_DELAY`, default 10 seconds) the next task starts in a fresh conversation. A question for you, a send-back, or work handed to you holds the queue. Typing in the pane during the countdown wins. `spawn --queue [DIR]` shows it, and takes `add TEXT`, `edit`, `pause`, `resume`, and `next`. spawn starts a folder's next task when it opens the folder in a new conversation, and notifies you when a queue is done. The pane border shows **[task 2/5]**.
+- **Token use per agent.** Every finished turn records its session's tokens (each reply counted once), and every manager test records its own. The pane border shows the folder's total today, and `spawn --stats` adds a table per folder: fresh input, cache reads, output, and the manager's share.
+- **spawn waits for Claude to be idle before typing.** The queue checks `claude agents --json` for the pane's own Claude session, so nothing is typed while Claude is busy or still starting.
+- **A logo at launch.** `spawn` opens with "spawn" in large slanted letters, one color per letter, like oh-my-zsh's, with the version under it. It only shows in a terminal, so the status bar and scripts are unaffected. `BANNER=0` in the config hides it; `NO_COLOR` or a terminal without 256 colors prints it plain.
+
 ## 0.22.0 (2026-12-01)
 
 - **The manager is opt-in.** Plain `spawn` launches the grid without it; `spawn --manager` adds it for that launch, and `REVIEW_DEFAULT=1` in the config launches it every time, as before. A test reruns your processes and uses your Claude plan, so it's worth turning on for new logic or an unfamiliar folder, not for every run. `verify.sh` still runs without the manager, so deterministic checks keep working.

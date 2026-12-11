@@ -51,6 +51,15 @@
 #                        done / working) and a live preview; Enter jumps to one
 #   --send [TEXT]        send a message to running agents (pick which; --all for every one)
 #   --summary            one-line status count (used by the tmux status bar)
+#
+# The queue (a folder's tasks, one after another):
+#   --queue [DIR]        show DIR's queue (.agent-grid/queue.md): done, now, and next
+#   --queue [DIR] add TEXT   add a task at the end
+#   --queue [DIR] edit   open the queue in $EDITOR to add, reword, or reorder tasks
+#   --queue [DIR] pause | resume | next
+#                        hold the next task, let it go on, or mark the current task
+#                        finished and start the next. A folder whose queue has tasks
+#                        left starts on the first one when spawn opens it.
 #   --manager-feed       the manager pane's live view (agents, reviews, findings)
 #
 # The manager:
@@ -66,7 +75,8 @@
 #   --findings [DIR]     a folder's open findings: everything the manager found since its
 #                        last passing test, including findings handed to you
 #   --stats [DAYS]       per folder, the last DAYS days (default 7): handoffs, passes,
-#                        send-backs, times it came to you, median wait, and check coverage
+#                        send-backs, times it came to you, median wait, check coverage,
+#                        and tokens used by the analysts and the manager
 #   --clean              delete every test copy (they hold client data)
 #
 # Workspaces:
@@ -591,6 +601,19 @@ stats() {   # $1 = days
   # Long sessions are slow: name the panes past the warning line
   long=$(tmux list-panes -a -f '#{@ctx_warn}' -F '#{?@label,#{@label},#{b:pane_current_path}} (#{@ctx}k)' 2>/dev/null | paste -sd, - | sed 's/,/, /g')
   [ -n "$long" ] && printf '\nSessions carrying a lot of context (start fresh with /clear): %s\n' "$long"
+  # Tokens: one file per analyst session and per manager test (written by agent-hook)
+  local usage; usage=$(find "$STATE_DIR/usage" -maxdepth 1 -name '*.tsv' -mtime -"$days" -exec cat {} + 2>/dev/null)
+  if [ -n "$usage" ]; then
+    printf '\n\033[1mTokens, last %s days\033[0m (fresh input includes cache writes; cache reads are re-reads of earlier context)\n\n' "$days"
+    printf '%-28s %11s %12s %9s %9s %12s\n' Folder "fresh input" "cache reads" output total "the manager's"
+    printf '%s\n' "$usage" | awk -F '\t' '
+      function h(n) { return n >= 1e6 ? sprintf("%.1fM", n / 1e6) : (n >= 1e3 ? sprintf("%dk", n / 1e3) : n + 0) }
+      { f = $2; sub(/.*\//, "", f); fi[f] += $3; cr[f] += $4; o[f] += $5; t[f] += $3 + $4 + $5; if ($1 == "manager") m[f] += $3 + $4 + $5
+        FI += $3; CR += $4; O += $5; T += $3 + $4 + $5; if ($1 == "manager") M += $3 + $4 + $5 }
+      END { for (f in t) printf "%d\t%-28s %11s %12s %9s %9s %12s\n", t[f], substr(f, 1, 28), h(fi[f]), h(cr[f]), h(o[f]), h(t[f]), h(m[f])
+            printf "-1\t\033[1m%-28s %11s %12s %9s %9s %12s\033[0m\n", "Total", h(FI), h(CR), h(O), h(T), h(M) }' \
+      | sort -t $'\t' -k1,1nr | cut -f2-
+  fi
   return 0
 }
 
@@ -619,9 +642,9 @@ status_rank() {
 agent_lines() {
   local id st lbl ap at where sep='|'   # tmux escapes control characters, and | can't appear in Windows folder names
   tmux list-panes -a -f '#{@agent}' \
-    -F "#{pane_id}${sep}#{@status}${sep}#{?@label,#{@label},#{b:pane_current_path}}${sep}#{@autopush}${sep}#{@status_at}${sep}#{session_name}:#{window_index}" 2>/dev/null \
+    -F "#{pane_id}${sep}#{@status}${sep}#{?@label,#{@label},#{b:pane_current_path}}#{?@queue, (#{@queue}),}${sep}#{@autopush}${sep}#{@status_at}${sep}#{session_name}:#{window_index}" 2>/dev/null \
   | while IFS="$sep" read -r id st lbl ap at where; do
-    printf '%s\t%s\t%-16s %-30s %-10s %-6s %s\n' "$(status_rank "$st")" "$id" "$(status_text "$st")" \
+    printf '%s\t%s\t%-16s %-42s %-10s %-6s %s\n' "$(status_rank "$st")" "$id" "$(status_text "$st")" \
         "$lbl" "${ap:+auto-push}" "${at:--}" "$where"
     done | sort -t $'\t' -k1,1n | cut -f2-
 }
@@ -798,6 +821,12 @@ for ((i = 0; i < ${#argv[@]}; i++)); do
     --prompt-file) i=$((i + 1)); PROMPT_FILE="${argv[$i]:-}"; [ -n "$PROMPT_FILE" ] || die "--prompt-file needs a file name" ;;
     --overview)  overview; exit $? ;;
     --summary)   summary; exit 0 ;;
+    --queue)     qd="."; qa="show"; qt=""; nxt="${argv[$((i + 1))]:-}"
+                 case "$nxt" in show|add|edit|pause|resume|start|next) ;;
+                   *) if [ -n "$nxt" ] && [[ "$nxt" != -* ]]; then qd="$nxt"; i=$((i + 1)); nxt="${argv[$((i + 1))]:-}"; fi ;; esac
+                 [ -d "$qd" ] || die "No such directory: $qd"
+                 if [ -n "$nxt" ] && [[ "$nxt" != -* ]]; then qa="$nxt"; i=$((i + 1)); qt="${argv[$((i + 1))]:-}"; fi
+                 exec "$ROOT/bin/agent-hook" --queue "$qa" "$qd" "$qt" ;;
     --findings)  nxt="${argv[$((i + 1))]:-.}"; [[ "$nxt" == -* ]] && nxt=.
                  show_findings "$nxt"; exit $? ;;
     --stats)     nxt="${argv[$((i + 1))]:-}"; [[ "$nxt" == -* ]] && nxt=""
@@ -857,10 +886,37 @@ shift $((OPTIND - 1))
 BASE="$(cd "$BASE" 2>/dev/null && pwd)" || die "No such directory: $BASE"
 command -v tmux >/dev/null || die "tmux isn't installed."
 
+# ---- Banner ------------------------------------------------------
+# The logo at launch, one color per letter like oh-my-zsh's. Only in a terminal; BANNER=0
+# in the config hides it, and NO_COLOR or a terminal without 256 colors prints it plain.
+banner() {
+  if [ "${BANNER:-1}" = 0 ] || [ ! -t 1 ]; then return 0; fi
+  local c=("" "" "" "" "") r="" dim="" n
+  if [ -z "${NO_COLOR:-}" ]; then
+    n=$(tput colors 2>/dev/null) || n=0
+    if [ "${COLORTERM:-}" = truecolor ] || [ "${COLORTERM:-}" = 24bit ]; then
+      c=($'\033[38;2;255;0;0m' $'\033[38;2;255;97;0m' $'\033[38;2;247;255;0m' \
+         $'\033[38;2;0;255;30m' $'\033[38;2;168;0;255m')
+    elif [ "${n:-0}" -ge 256 ] 2>/dev/null; then
+      c=($'\033[38;5;196m' $'\033[38;5;202m' $'\033[38;5;226m' $'\033[38;5;082m' $'\033[38;5;093m')
+    fi
+    [ -n "${c[0]}" ] && { r=$'\033[0m'; dim=$'\033[2m'; }
+  fi
+  echo
+  printf '   %s_____  %s____    %s____ _  %s_      __  %s____%s\n' "${c[@]}" "$r"
+  printf '  %s/ ___/ %s/ __ \\  %s/ __ `/ %s| | /| / / %s/ __ \\%s\n' "${c[@]}" "$r"
+  printf ' %s(__  ) %s/ /_/ / %s/ /_/ /  %s| |/ |/ / %s/ / / /%s\n' "${c[@]}" "$r"
+  printf '%s/____/ %s/ .___/  %s\\__,_/   %s|__/|__/ %s/_/ /_/%s\n' "${c[@]}" "$r"
+  printf '      %s%s/_/%s%s%s%s\n' "${c[@]}" "$r"
+  printf '\n  %sagent-grid %s%s\n\n' "$dim" "$(version)" "$r"
+}
+banner
+
 # ---- Picker ------------------------------------------------------
 pick() {
   command -v fzf >/dev/null || die "fzf isn't installed. Pass folders as arguments instead."
-  local DONE="[ Done: launch selected ]" sel picks p finished head="Base: $BASE"
+  local DONE="[ Done: launch selected ]" sel picks p finished head
+  head="Base: $(short "$BASE")"
   [ $GH -eq 1 ] && head="$head   (GitHub mode: auto-push on)"
   [ $REVIEW -eq 1 ] && head="$head   (with the manager)"
   [ -n "$SAVE" ] && head="$head   (saving as '$SAVE'; pick nothing to save just the base)"
@@ -1079,6 +1135,10 @@ for k in "${!DIRS[@]}"; do
   if [ -n "$cmd" ]; then
     if [ $CLOSE -eq 1 ]; then run="(${prefix}${cmd}) && exit"; else run="${prefix}${cmd}"; fi
     tmux send-keys -t "$id" "$run" Enter
+    # A new conversation in a folder with tasks left in its queue starts on the next one
+    if [ "$cmd" = claude ] && grep -qE '^[-*] \[ \] ' "$dir/.agent-grid/queue.md" 2>/dev/null; then
+      setsid "$ROOT/bin/agent-hook" --queue-kick "$dir" "$id" </dev/null >/dev/null 2>&1 &
+    fi
   elif [ -n "$prefix" ]; then
     tmux send-keys -t "$id" "${prefix%; }" Enter
   fi
