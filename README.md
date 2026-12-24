@@ -1,7 +1,7 @@
 # agent-grid
 
 [![shellcheck](https://github.com/smokepm/manager-agent-grid/actions/workflows/shellcheck.yml/badge.svg)](https://github.com/smokepm/manager-agent-grid/actions/workflows/shellcheck.yml)
-![version](https://img.shields.io/badge/version-0.23.0-61afef)
+![version](https://img.shields.io/badge/version-0.24.0-61afef)
 ![license](https://img.shields.io/badge/license-MIT-98c379)
 ![platform](https://img.shields.io/badge/runs%20on-Linux%20%7C%20WSL-c678dd)
 
@@ -138,7 +138,8 @@ spawn --web-icon           # WSL: a desktop icon that does the same, with no ter
 - **Side by side**: every agent at once, tiled like tmux, each with its own conversation, message box, and answer buttons. The names along the top, or – on a pane, show or hide it (the agent keeps going), and ⤢ opens one full size. The button is there when two or more agents are open.
 - **Close**: × on a pane ends that agent. **Close all** next to Replied ends every agent that has replied and has no tasks left on its list. Both ask first, and an agent that has gone back to work in the meantime is left open. Files and conversations are saved. Replied only means Claude has ended its turn, so read its last message before closing. The label says what checked the work: **Replied, not checked**, **Passed your checks** (your `verify.sh`), **Passed the manager's test**, or **The manager read it, nothing was run**. Only work that passed a check gets the green tick.
 - **Answer**: permissions, choices, and the folder trust question show up as buttons. The page checks the question is still the one on screen before it answers.
-- **Screen**: Claude's own terminal screen, for anything the page doesn't cover, such as logging in the first time.
+- **Screen**: Claude's own terminal screen, for anything the page doesn't cover, such as logging in the first time. If Claude asks something the page can't read, it says so and sends you here.
+- **After an update**: open spawn again, and the page restarts itself on the new version. Your agents keep going.
 
 The page drives the same tmux panes, so you can use it and the terminal at the same time. Agents it starts open in their own tmux windows. Closing the page doesn't stop them.
 

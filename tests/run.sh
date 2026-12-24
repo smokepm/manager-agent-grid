@@ -129,7 +129,60 @@ t_checked() {
   has   "review: the manager knows its time" "$(cat "$FAKE_DIR/prompt.txt")" "you have about 10 minutes"
 }
 
-for t in t_send t_copy t_checked; do ( "$t" ) > "$TOP/$t.out" 2>&1 & done
+# ---- The page: starting, updating, and questions it can't read ----
+page_py() { python3 -B -c "import sys, json, time; sys.path.insert(0, '$ROOT/lib/web'); import server as s
+$1"; }
+t_page() {
+  home page WEB_IDLE_MINUTES=0
+  trap 'kill $(jobs -p) 2>/dev/null; tmux kill-server 2>/dev/null' EXIT
+  local d out id pid new info="$HOME/.local/state/agent-grid/web/server.json"
+  # A start that fails leaves the task list as it was, however often it's tried
+  local try='
+s.SPAWN = sys.argv[1] if len(sys.argv) > 1 else "/bin/false"
+for _ in range(2):
+    try: s.GRID.start([{"path": s.os.environ["D"], "tasks": ["first", "second"]}], False, False, False)
+    except s.Problem as e: print("Problem:", e)'
+  d="$HOME/new"; mkdir -p "$d"
+  out=$(D="$d" page_py "$try" 2>&1)
+  has   "start: a failed start says so" "$out" "Problem: Couldn't start new"
+  is    "start: and leaves no tasks behind" "$(ls -A "$d")" ""
+  d="$HOME/has"; mkdir -p "$d/.agent-grid"; printf -- '- [ ] mine\n' > "$d/.agent-grid/queue.md"
+  D="$d" page_py "$try" >/dev/null 2>&1
+  is    "start: your own tasks stay" "$(cat "$d/.agent-grid/queue.md")" "- [ ] mine"
+  d="$HOME/good"; mkdir -p "$d"; echo idle > "$d/.fake"
+  D="$d" page_py "print(s.GRID.start([{'path': s.os.environ['D'], 'tasks': ['first', 'second']}], False, False, False)['opened'])" >/dev/null 2>&1
+  is    "start: a good start adds each task once" "$(grep -c '^- \[ \]' "$d/.agent-grid/queue.md")" 2
+
+  # Opening the page again reuses it; after an update the old program is replaced
+  serve() { "$ROOT/bin/spawn" --web --no-open --port 7970 > "$HOME/$1.log" 2>&1 & for _ in $(seq 50); do grep -q 'spawn is' "$HOME/$1.log" && break; sleep 0.1; done; }
+  serve one; pid=$(jq .pid "$info"); serve two
+  has   "update: the same version is reused" "$(cat "$HOME/two.log")" "already open"
+  is    "update: by the same program" "$(jq .pid "$info")" "$pid"
+  jq '.code = "older"' "$info" > "$info.new" && mv "$info.new" "$info"; serve three; new=$(jq .pid "$info")
+  has   "update: an older one is restarted" "$(cat "$HOME/three.log")" "spawn was updated"
+  is    "update: the old program is gone" "$([ -d "/proc/$pid" ] && echo running)" ""
+  is    "update: the new one answers" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$(jq .port "$info")/?key=$(jq -r .key "$info")")" 303
+  # server.json can name a program that isn't ours: never stop that one
+  sleep 60 & pid=$!
+  is    "update: another program is never stopped" "$(page_py "print(s.stop_page($pid))")$(kill -0 $pid && echo ' running')" "False running"
+  kill "$pid" "$new" 2>/dev/null
+
+  # A question the page can't read: it says so, and doesn't type into it
+  id=$(agent reworded reworded)
+  out=$(page_py "
+g = s.GRID; first = g.snapshot(True)['agents']; time.sleep(2.3)
+a = next(a for a in g.snapshot(True)['agents'] if a['id'] == '$id'); print(a['status'], a['menu'], a['unread'])
+try: g.send('$id', 'hello')
+except s.Problem as e: print(e)")
+  has   "unread: the page knows a question is open" "$out" "waiting None True"
+  has   "unread: and won't type into it" "$out" "Open the screen view to answer it first"
+  is    "unread: so nothing was answered" "$(cat "$HOME/reworded/got.txt" 2>/dev/null)" ""
+  id=$(agent readable ask)
+  has   "unread: a normal question still gets buttons" "$(page_py "
+a = next(a for a in s.GRID.snapshot(True)['agents'] if a['id'] == '$id'); print(len(a['menu']['options']), a['unread'])")" "2 False"
+}
+
+for t in t_send t_copy t_checked t_page; do ( "$t" ) > "$TOP/$t.out" 2>&1 & done
 wait
 cat "$TOP"/t_*.out
 bad=$(cat "$TOP"/t_*.out | grep -vc '^ok ')

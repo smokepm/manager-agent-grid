@@ -2,7 +2,8 @@
 """A stand-in for Claude in tests: draws its screens, and records what is typed into it.
 
 What it shows comes from a file named .fake in the folder: idle (a message box), ask (a
-permission question), or odd (a question whose wording the page doesn't know).
+permission question), odd (a question whose wording the page doesn't know), or reworded (the
+same, and Claude says it's waiting).
 `claude agents --json` and `claude -p` answer like the real ones.
 """
 import glob, json, os, sys, termios, tty
@@ -19,7 +20,7 @@ if "-p" in sys.argv:
     sys.exit()
 
 mode = open(".fake").read().strip()
-json.dump({"pid": os.getpid(), "kind": "interactive", "status": "idle" if mode == "idle" else "waiting" if mode == "ask" else "busy",
+json.dump({"pid": os.getpid(), "kind": "interactive", "status": "idle" if mode == "idle" else "waiting" if mode in ("ask", "reworded") else "busy",
            "sessionId": "", "cwd": os.getcwd()}, open(f"{here}/session-{os.getpid()}.json", "w"))
 rule, box = "─" * 60, ""
 
@@ -27,6 +28,7 @@ rule, box = "─" * 60, ""
 def draw():
     body = {"idle": f"{rule}\r\n❯ {box}\r\n{rule}\r\n  ? for shortcuts",
             "ask": f"{rule}\r\n Bash command\r\n\r\n   rm old.txt\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel · Tab to amend",
+            "reworded": f"{rule}\r\n Bash command\r\n   rm old.txt\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Press y or n",
             "odd": f"{rule}\r\n Proceed with this?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Press y or n"}[mode]
     sys.stdout.write("\x1b[2J\x1b[H" + body)
     sys.stdout.flush()

@@ -36,6 +36,7 @@ from urllib.parse import parse_qs, quote, urlparse
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SPAWN = str(ROOT / "bin" / "spawn")
+CODE = hashlib.md5(str(HERE).encode() + Path(__file__).read_bytes()).hexdigest()[:12]      # which version is running
 HOOK = str(ROOT / "bin" / "agent-hook")
 HOME = Path.home()
 CONF_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "agent-grid"
@@ -241,6 +242,29 @@ TASK = re.compile(r"^[-*] \[([ xX])\] (.*)$")
 
 def queue_file(path):
     return Path(path) / ".agent-grid" / "queue.md"
+
+
+def queue_undo(path):
+    """Remember a folder's queue before adding to it. Call the result once the tasks are in,
+    and what that gives back puts the queue as it was, unless it has changed since."""
+    f = queue_file(path)
+    look = lambda: f.read_bytes() if f.is_file() else None
+    had_folder, before = f.parent.is_dir(), look()
+
+    def added():
+        after = look()
+
+        def undo():
+            if look() != after:
+                return
+            if before is not None:
+                f.write_bytes(before)
+            else:
+                f.unlink(missing_ok=True)
+                if not had_folder and not any(f.parent.iterdir()):
+                    f.parent.rmdir()
+        return undo
+    return added
 
 
 def queue_blocks(path):
@@ -608,6 +632,7 @@ class Grid:
         self.sessions, self.sessions_at = {}, 0.0
         self.files, self.started, self.seen = {}, {}, {}
         self.cache, self.cache_at = None, 0.0
+        self.unread = {}      # panes with a question read_menu can't make out: when it was first seen
         self.typing = {}      # one lock per pane, so two clicks can't type into it at once
         self.last_visit = time.monotonic()
 
@@ -676,6 +701,13 @@ class Grid:
         else:
             # Idle: "working" and "checking" are leftovers from a turn someone stopped
             status = "idle" if told in ("working", "checking", "reviewing", "queued") else told
+        # Waiting, with no question we can read and no message box: Claude has worded or drawn
+        # it in a new way. A moment's grace, because a screen can be caught half drawn
+        if status == "waiting" and not menu and composer(capture(pid)) is None:
+            unread = time.monotonic() - self.unread.setdefault(pid, time.monotonic()) > 2
+        else:
+            unread = False
+            self.unread.pop(pid, None)
         t = self.transcript((s or {}).get("sessionId"), folder)
         items = t.items if t else []
         asked = next((i for i in reversed(items) if i["k"] == "you"), None)
@@ -688,7 +720,7 @@ class Grid:
         words = CHECKED.get(p["@checked"], WORDS["done"]) if status == "done" else WORDS.get(status, status)
         return {"id": pid, "name": name, "dir": folder, "full": pretty(folder), "status": status, "words": words,
                 "checked": status == "done" and p["@checked"] in ("tested", "verify"),
-                "group": GROUP.get(status, "idle"), "at": p["@status_at"], "menu": menu, "manager": p["@review"] == "1",
+                "group": GROUP.get(status, "idle"), "at": p["@status_at"], "menu": menu, "unread": unread, "manager": p["@review"] == "1",
                 "push": p["@autopush"] == "1", "tokens": p["@usage"], "ctx": ctx if ctx >= number(CFG["CONTEXT_WARN_K"], 200) else 0,
                 "asked": asked["t"][:300] if asked else "", "said": said["t"][:600] if said else "", "since": asked["at"] if asked else "",
                 "doing": doing["t"] if doing and status == "working" else "",
@@ -740,9 +772,10 @@ class Grid:
             raise Problem("Claude isn't running here. Start it again first.")
         if read_menu(capture(pid)):
             raise Problem("Claude is asking you something. Answer that first.")
+        waiting = (self.read_sessions(True).get(number(p["pane_pid"], -1)) or {}).get("status") == "waiting"
+        if waiting and (careful or composer(capture(pid)) is None):
+            raise Problem("Claude is waiting for your answer. Open the screen view to answer it first.")
         if careful:
-            if (self.read_sessions(True).get(number(p["pane_pid"], -1)) or {}).get("status") == "waiting":
-                raise Problem("Claude is waiting for your answer. Answer that first.")
             if composer(capture(pid)) is None:
                 raise Problem("Its message box isn't on the screen, so it may be starting or asking you something.")
         if text.startswith("!"):
@@ -870,10 +903,13 @@ class Grid:
         opened, notes = [], []
         for path, tasks in jobs:
             cmd = [SPAWN, "--detached", "-t", "--no-sessions", "--manager" if manager else "--no-manager"]
+            undo = None
             if len(tasks) > 1:
                 # Several tasks are a queue: spawn starts the first and works through the rest
+                undo = queue_undo(path)
                 for t in tasks:
                     queue_do(path, "add", t)
+                undo = undo()
                 if resume or setup:
                     notes.append("The tasks are in the list. Press Resume there when Claude is ready.")
                 line = "claude"
@@ -892,6 +928,8 @@ class Grid:
             r = run([*cmd, "-c", line, path], timeout=60)
             got = re.findall(r"^pane\t(%\d+)\t", r.stdout, re.M)
             if not got:
+                if undo:
+                    undo()      # or pressing Start again would add the same tasks twice
                 why = (r.stderr.strip() or r.stdout.strip()).splitlines()
                 raise Problem(f"Couldn't start {os.path.basename(path)}: {why[-1] if why else 'spawn gave no reason'}")
             for g in got:
@@ -1137,11 +1175,33 @@ def already_running():
                                  headers={"X-Spawn-Key": info["key"], "Host": f"127.0.0.1:{info['port']}"})
     try:
         with urllib.request.urlopen(req, timeout=2) as r:
-            if json.load(r).get("spawn"):
-                return f"http://localhost:{info['port']}/?key={quote(info['key'])}"
+            up = json.load(r).get("spawn")
     except (OSError, ValueError):
-        pass
-    return None
+        up = False
+    if not up:
+        return None
+    # The page's files are read fresh, but the program behind them is the one that was started.
+    # After an update the two don't match, so the old one is stopped and this one takes over.
+    if info.get("code") != CODE and stop_page(info.get("pid")):
+        print("spawn was updated, so its page was restarted. Your agents kept going.")
+        return None
+    return f"http://localhost:{info['port']}/?key={quote(info['key'])}"
+
+
+def stop_page(pid):
+    """End another copy of this program. True once it's gone."""
+    here = Path(f"/proc/{number(pid, 0)}")
+    try:
+        if b"server.py" not in (here / "cmdline").read_bytes() or here.stat().st_uid != os.getuid():
+            return False
+        os.kill(int(pid), signal.SIGTERM)
+    except (OSError, ValueError):
+        return False
+    for _ in range(60):
+        if not here.exists():
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def make_icon(where):
@@ -1218,7 +1278,7 @@ def main():
         raise Problem(f"Ports {port} to {port + 19} are all in use. Set WEB_PORT in {CONF_DIR}/config.")
     port = httpd.server_address[1]
     Handler.key, Handler.port = key, port
-    save_private(WEB / "server.json", json.dumps({"port": port, "key": key, "pid": os.getpid()}))
+    save_private(WEB / "server.json", json.dumps({"port": port, "key": key, "pid": os.getpid(), "code": CODE}))
     url = f"http://localhost:{port}/?key={key}"
     tidy()
 

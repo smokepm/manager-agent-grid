@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.24.0 (2026-12-24)
 
 - **spawn in the browser, `spawn --web`.** The same agents as a page, for people who'd rather not use a terminal: pick folders, describe the task, read each agent as a conversation, and answer its questions with buttons. It drives the same tmux panes as the grid, listens only on this computer, and needs a key that changes each time it starts. Standard-library Python, nothing to install.
 - **Side by side in the browser.** `spawn --web` can show several agents at once, tiled like tmux. Each pane has its conversation or screen, its own message box, and its answer buttons. Panes keep their place when a status changes, and which ones are hidden is remembered in the browser.
@@ -11,6 +11,9 @@
 - **Big folders get a real test.** A folder over `WORKFLOW_COPY_MAX_MB` is copied without its old `.scratch` and `_archive` files, and `.agent-grid/copy-skip` lists anything else to leave out. Before, it got a read-only review that usually ran out of time. That review now has 15 minutes instead of 5 (`REVIEW_TIMEOUT`; re-running `install.sh` updates the old default) and is told its time limit.
 - **"Replied, not checked" instead of "Finished" in the browser.** The label says what checked the work, and only work that passed a check gets the green tick.
 - **Every answer stays in view in the browser.** In a short pane the question scrolls and its answers don't, so No is never below the fold.
+- **A question the page can't read is no longer hidden.** If Claude words one in a new way, the page says Claude is waiting and opens its screen, instead of showing a message box. It won't type into it either.
+- **The page restarts itself after an update.** Opening spawn while an older page was running kept the old program behind the new page.
+- **A start that fails doesn't add its tasks.** Trying again used to put them on the list twice.
 - **Tests**: `bash tests/run.sh`, with a stand-in for Claude and its own tmux server.
 
 ## 0.23.0 (2026-12-11)
