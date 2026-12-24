@@ -17,6 +17,7 @@ spawn --worktrees 3   three agents on one repo, each on its own branch
 spawn -w work         reopen a saved workspace
 spawn --overview      every agent's status at a glance; jump to the one that needs you
 spawn --queue add "…" give a folder's agent its next task; it starts when the last one is done
+spawn --web           the same agents as a page in your browser, no terminal needed
 spawn --doctor        check that everything is set up
 ```
 
@@ -31,6 +32,7 @@ spawn --doctor        check that everything is set up
 - **An optional manager, `spawn --manager`**: analysts write a workflow for each process their code runs. When one finishes, the manager runs every workflow in a contained copy of the folder, runs your own checks (your tests, known-good outputs, and hidden checks only you can see), then a second Claude tries to refute or break the work. Real problems go back to the analyst, and nothing is pushed until the work survives.
 - **A task queue per folder**: list the tasks in `.agent-grid/queue.md` and the agent works through them in order, each in a fresh conversation. With the manager on, a task has to pass before the next one starts.
 - **Orchestration**: start every agent on the same prompt or on each folder's own `TASK.md`, message all agents at once, and see everything in one overview with live previews.
+- **A page in your browser, `spawn --web`**: pick folders, describe the task, and answer Claude with buttons, for people who'd rather not use a terminal. It shows the same agents as the grid.
 - **Token use per agent**: each pane shows what its folder used today, and `spawn --stats` breaks it down by folder, including the manager's tests.
 - **Doctor**: one command that checks the whole setup and shows recent auto-push activity.
 - **Environment**: zsh with oh-my-zsh and Powerlevel10k, a themed tmux with handy key bindings, a Python venv (pandas, openpyxl, jupyter), Claude Code, the GitHub CLI, a Nerd Font, and VS Code terminal settings.
@@ -104,6 +106,8 @@ The first `spawn --gh` walks you through `gh auth login` if you haven't done it.
 | `spawn --test [DIR]` | Run the manager's test on a folder now |
 | `spawn --watch [DIR]` | Follow the manager's reviews of a folder live |
 | `spawn --findings [DIR]` | A folder's open findings: everything found since its last passing test, including findings handed to you |
+| `spawn --web` | Open spawn as a page in your browser (see [In the browser](#in-the-browser-spawn---web)) |
+| `spawn --web-icon` | WSL: put a **spawn** icon on the Windows desktop that opens that page |
 | `spawn --stats [DAYS]` | Per folder, the last 7 days (or DAYS): handoffs, passes, send-backs, times it came to you, median wait, check coverage, and tokens used (analysts and manager) |
 | `spawn --queue [DIR]` | A folder's task queue: show it, `add TEXT`, `edit`, `pause`, `resume`, or `next` (see [The queue](#the-queue)) |
 | `spawn --setup [DIR]` | Have Claude set up a folder's checks, with a summary for you to confirm |
@@ -117,6 +121,28 @@ The first `spawn --gh` walks you through `gh auth login` if you haven't done it.
 Options combine, e.g. `spawn --gh -r -b ~/projects`.
 
 In the picker: type to filter, `Enter` adds a folder, `Tab` marks several, `Esc` or **[ Done ]** launches. The preview shows each folder's git status and files. `.` is the base folder itself.
+
+### In the browser: `spawn --web`
+
+```bash
+spawn --web                # opens the page; keep it running while you use it
+spawn --web-icon           # WSL: a desktop icon that does the same, with no terminal window
+```
+
+- **Start**: tick folders, describe the task, press Start. You can give each folder its own task, line up several tasks (they go in [the queue](#the-queue)), turn the manager on, or continue the last conversation.
+- **Follow along**: each agent is a conversation, with what it did folded into one line. Orange always means an agent needs you.
+- **Side by side**: every agent at once, tiled like tmux, each with its own conversation, message box, and answer buttons. The names along the top, or – on a pane, show or hide it (the agent keeps going), and ⤢ opens one full size. The button is there when two or more agents are open.
+- **Close**: × on a pane ends that agent. **Close all** next to Finished ends every finished agent that has no tasks left on its list. Both ask first, and an agent that has gone back to work in the meantime is left open. Files and conversations are saved. Finished means Claude has ended its turn, so read its last message before closing.
+- **Answer**: permissions, choices, and the folder trust question show up as buttons. The page checks the question is still the one on screen before it answers.
+- **Screen**: Claude's own terminal screen, for anything the page doesn't cover, such as logging in the first time.
+
+The page drives the same tmux panes, so you can use it and the terminal at the same time. Agents it starts open in their own tmux windows. Closing the page doesn't stop them.
+
+Messages are pasted into Claude, which labels longer ones as pasted text. The page shows that label too.
+
+**Who can use it.** Only you, on this computer. It listens on `127.0.0.1`, and needs a key that changes every time it starts; `spawn --web` opens the page with it. Each person runs their own copy with their own Claude login.
+
+It needs `python3` and nothing else. It uses port 7788, or the next free one; `WEB_PORT` in the config changes that. Started from the icon, it ends itself after 30 minutes with no page open and no agents running (`WEB_IDLE_MINUTES`, 0 to keep it on).
 
 ### Workspaces
 

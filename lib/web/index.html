@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>spawn</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" id="icon" href="/icon.svg">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="app">
+  <nav class="rail" aria-label="Agents">
+    <a class="brand" href="#/" aria-label="spawn, all agents"><span class="mark" id="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>spawn</a>
+    <a class="btn main" id="new" href="#/new">Start an agent</a>
+    <a class="btn" id="side" href="#/side" hidden>Side by side</a>
+    <div class="list" id="list"></div>
+    <div class="foot">
+      <button class="quiet" id="doctor">Check setup</button>
+      <button class="quiet" id="quit">Close spawn</button>
+    </div>
+  </nav>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<dialog id="dialog"></dialog>
+<noscript>spawn needs JavaScript.</noscript>
+<script src="/app.js"></script>
+</body>
+</html>

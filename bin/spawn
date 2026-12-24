@@ -20,6 +20,7 @@
 #   spawn -r                      resume each folder's last Claude conversation
 #   spawn -c "npm run dev"        run any command instead of claude
 #   spawn -c ""                   plain shells
+#   spawn --web                   the same agents in a page in your browser, no terminal
 #   spawn -t                      one tab per folder instead of a tiled grid
 #
 # Options:
@@ -79,6 +80,13 @@
 #                        and tokens used by the analysts and the manager
 #   --clean              delete every test copy (they hold client data)
 #
+# In the browser:
+#   --web            open spawn as a page in your browser: pick folders, start agents, read
+#                    and answer them. It only listens on this computer. Keep it running
+#                    while you use the page (Ctrl+C stops it; agents keep running)
+#   --web-icon [DIR] WSL: put a "spawn" icon on the Windows desktop (or in DIR) that opens it
+#   --detached       launch without attaching to tmux (the page uses this)
+#
 # Workspaces:
 #   --save NAME      save this launch (base, folders, options) as a workspace.
 #                    Pick nothing to save just the base folder (opens the picker).
@@ -110,7 +118,7 @@ TILDE='~'
 ORIG_PWD="$PWD"; BASE="$PWD"; CMD="claude"; DEPTH=2; SESSION="${TMUX_SESSION:-grid}"
 TABS=0; CLOSE=0; LABEL="spawn"; GH=0; SUFFIX=""; WT=0; SAVE=""; WS=""
 PROMPT=""; PROMPT_FILE=""; SEND=0; SEND_TEXT=""; SEND_ALL=0; REVIEW="${REVIEW_DEFAULT:-0}"
-PICK="${PICK_SESSIONS:-0}"
+PICK="${PICK_SESSIONS:-0}"; DETACHED=0
 WS_FOLDERS=(); FOLDERS=()
 
 die()   { echo "$*" >&2; exit 1; }
@@ -844,6 +852,11 @@ for ((i = 0; i < ${#argv[@]}; i++)); do
                  [ -f "$(ws_file "$n")" ] || die "No workspace '$n'. See: spawn --list"
                  rm -f "$(ws_file "$n")"; echo "Forgot workspace '$n'."; exit 0 ;;
     --doctor)    doctor; exit $? ;;
+    --web)       command -v python3 >/dev/null || die "spawn --web needs python3."
+                 exec python3 "$ROOT/lib/web/server.py" "${argv[@]:$((i + 1))}" ;;
+    --web-icon)  command -v python3 >/dev/null || die "spawn --web-icon needs python3."
+                 exec python3 "$ROOT/lib/web/server.py" --icon "${argv[@]:$((i + 1)):1}" ;;
+    --detached)  DETACHED=1 ;;
     --test)      nxt="${argv[$((i + 1))]:-.}"; [[ "$nxt" == -* ]] && nxt=.
                  [ "$nxt" = . ] || i=$((i + 1))
                  exec "$ROOT/bin/agent-hook" "$a" "$nxt" ;;
@@ -1086,6 +1099,8 @@ prefix="export AGENT_GRID_PANE=1; "
 [ "${ANALYST_AUTO_MEMORY:-1}" = 0 ] && prefix="${prefix}export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1; "
 
 tmux has-session -t "=$SESSION" 2>/dev/null && new=0 || new=1
+# With no terminal attached, tmux would make an 80x24 session, too small to read Claude in
+size=(); [ $DETACHED -eq 1 ] && size=(-x 170 -y 50)
 
 # The manager: one "manager" pane per session, whenever a managed agent runs Claude. A
 # folder with .agent-grid/review.md is always managed (the hook reviews it either way),
@@ -1098,7 +1113,7 @@ done
 if [ $any_managed -eq 1 ]; then
   mid=""
   if [ $new -eq 1 ]; then
-    mid=$(tmux new-session -d -P -F '#{pane_id}' -s "$SESSION" -n manager -c "$BASE")
+    mid=$(tmux new-session -d "${size[@]}" -P -F '#{pane_id}' -s "$SESSION" -n manager -c "$BASE")
     new=0
   elif [ -z "$(tmux list-panes -s -t "=$SESSION" -f '#{@manager}' -F '#{pane_id}' 2>/dev/null)" ]; then
     if [ $TABS -eq 1 ]; then
@@ -1119,7 +1134,7 @@ for k in "${!DIRS[@]}"; do
   name="${label:-$(basename "$dir")}"
 
   if [ $new -eq 1 ]; then
-    id=$(tmux new-session -d -P -F '#{pane_id}' -s "$SESSION" -n "$name" -c "$dir")
+    id=$(tmux new-session -d "${size[@]}" -P -F '#{pane_id}' -s "$SESSION" -n "$name" -c "$dir")
     new=0
   elif [ $TABS -eq 1 ]; then
     id=$(tmux new-window -P -F '#{pane_id}' -t "$SESSION:" -n "$name" -c "$dir")
@@ -1142,6 +1157,8 @@ for k in "${!DIRS[@]}"; do
   elif [ -n "$prefix" ]; then
     tmux send-keys -t "$id" "${prefix%; }" Enter
   fi
+  [ $DETACHED -eq 1 ] && printf 'pane\t%s\t%s\n' "$id" "$dir"
 done
+[ $DETACHED -eq 1 ] && exit 0
 
 if [ -n "$TMUX" ]; then tmux switch-client -t "$SESSION"; else tmux attach -t "$SESSION"; fi

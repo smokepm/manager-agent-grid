@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **spawn in the browser, `spawn --web`.** The same agents as a page, for people who'd rather not use a terminal: pick folders, describe the task, read each agent as a conversation, and answer its questions with buttons. It drives the same tmux panes as the grid, listens only on this computer, and needs a key that changes each time it starts. Standard-library Python, nothing to install.
+- **Side by side in the browser.** `spawn --web` can show several agents at once, tiled like tmux. Each pane has its conversation or screen, its own message box, and its answer buttons. Panes keep their place when a status changes, and which ones are hidden is remembered in the browser.
+- **Close agents from the page.** × on a pane closes one, and the button next to Finished closes all that are finished with no tasks left. Both ask first, and one that has gone back to work is left open.
+- **`spawn --web-icon`** (WSL) puts an icon on the Windows desktop that opens it with no terminal window.
+- **`spawn --detached`** launches without attaching to tmux, and prints the panes it opened.
+
 ## 0.23.0 (2026-12-11)
 
 - **A task queue per folder.** Put tasks in `.agent-grid/queue.md`, one `- [ ]` line each, and the agent works through them in order. A task is finished when the analyst ends its reply with a `HANDOFF:` line and, with the manager on, the work passes its test. It's checked off, and after a short countdown (`QUEUE_DELAY`, default 10 seconds) the next task starts in a fresh conversation. A question for you, a send-back, or work handed to you holds the queue. Typing in the pane during the countdown wins. `spawn --queue [DIR]` shows it, and takes `add TEXT`, `edit`, `pause`, `resume`, and `next`. spawn starts a folder's next task when it opens the folder in a new conversation, and notifies you when a queue is done. The pane border shows **[task 2/5]**.
