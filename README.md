@@ -9,6 +9,10 @@ Run several Claude Code agents side by side in tmux, one per folder. Give each f
 
 <p align="center"><img src="docs/demo.svg" alt="spawn opens with its logo, then three folders are picked to open as agents" width="820"></p>
 
+Or the same agents as a page in your browser, with `spawn --web`:
+
+<p align="center"><img src="docs/web-demo.gif" alt="spawn in the browser: three folders are picked and given a task, one agent asks permission and is answered with a button, and each shows whether its work was checked" width="820"></p>
+
 ```
 spawn                 pick folders, get a tmux grid with Claude running in each
 spawn --gh            same, plus connect each folder to GitHub and auto-push changes
