@@ -579,13 +579,16 @@ def transcript_path(sid, folder):
 
 # ---- The agents ----------------------------------------------------------
 FIELDS = ["pane_id", "@agent", "@status", "@status_at", "@label", "pane_current_path", "@review", "@autopush", "@ctx",
-          "@usage", "pane_pid", "pane_current_command", "session_name", "window_index"]
+          "@usage", "@checked", "pane_pid", "pane_current_command", "session_name", "window_index"]
 SEP = "|~|"
 SHELLS = {"bash", "zsh", "sh", "fish", "dash"}
 WORDS = {"waiting": "Needs your answer", "decision": "Needs your decision", "failed": "Checks failed",
          "flagged": "The manager found a problem", "setup-ready": "Checks ready for you", "working": "Working",
          "checking": "Running your checks", "reviewing": "The manager is testing", "queued": "Waiting for Excel",
-         "setup": "Setting up checks", "done": "Finished", "idle": "Ready", "starting": "Starting", "closed": "Not running"}
+         "setup": "Setting up checks", "done": "Replied, not checked", "idle": "Ready", "starting": "Starting", "closed": "Not running"}
+# A finished turn only means Claude stopped, so say what checked it (the hook's @checked)
+CHECKED = {"tested": "Passed the manager's test", "verify": "Passed your checks", "read": "The manager read it, nothing was run",
+           "same": "Replied, nothing new to check"}
 GROUP = {"waiting": "you", "decision": "you", "failed": "you", "flagged": "you", "setup-ready": "you", "working": "work",
          "setup": "work", "starting": "work", "checking": "test", "reviewing": "test", "queued": "test", "done": "done",
          "idle": "idle", "closed": "off"}
@@ -682,7 +685,9 @@ class Grid:
         left = [x for x in q["tasks"] if not x["done"]]
         ctx = number(p["@ctx"], 0)
         name = p["@label"] or os.path.basename(folder) or folder
-        return {"id": pid, "name": name, "dir": folder, "full": pretty(folder), "status": status, "words": WORDS.get(status, status),
+        words = CHECKED.get(p["@checked"], WORDS["done"]) if status == "done" else WORDS.get(status, status)
+        return {"id": pid, "name": name, "dir": folder, "full": pretty(folder), "status": status, "words": words,
+                "checked": status == "done" and p["@checked"] in ("tested", "verify"),
                 "group": GROUP.get(status, "idle"), "at": p["@status_at"], "menu": menu, "manager": p["@review"] == "1",
                 "push": p["@autopush"] == "1", "tokens": p["@usage"], "ctx": ctx if ctx >= number(CFG["CONTEXT_WARN_K"], 200) else 0,
                 "asked": asked["t"][:300] if asked else "", "said": said["t"][:600] if said else "", "since": asked["at"] if asked else "",
@@ -723,7 +728,10 @@ class Grid:
         return p["pane_current_command"] not in SHELLS and (
             p["pane_current_command"] == "claude" or bool(self.read_sessions(True).get(number(p["pane_pid"], -1))))
 
-    def send(self, pid, text):
+    def send(self, pid, text, careful=False):
+        """Type a message into Claude and send it. careful (spawn --send, where nobody is
+        looking at the screen) also refuses when a question might be open that read_menu
+        can't make out: Enter would answer it."""
         text = text.replace("\r\n", "\n").strip()
         if not text:
             raise Problem("Type a message first.")
@@ -732,6 +740,11 @@ class Grid:
             raise Problem("Claude isn't running here. Start it again first.")
         if read_menu(capture(pid)):
             raise Problem("Claude is asking you something. Answer that first.")
+        if careful:
+            if (self.read_sessions(True).get(number(p["pane_pid"], -1)) or {}).get("status") == "waiting":
+                raise Problem("Claude is waiting for your answer. Answer that first.")
+            if composer(capture(pid)) is None:
+                raise Problem("Its message box isn't on the screen, so it may be starting or asking you something.")
         if text.startswith("!"):
             text = " " + text        # a leading ! would run the message as a command
         with self.typing.setdefault(pid, threading.Lock()):
@@ -742,6 +755,8 @@ class Grid:
             # Claude can miss an Enter that comes too soon, so check the box emptied
             for wait in (0.5, 0.8, 1.2, 1.5):
                 time.sleep(wait)
+                if read_menu(capture(pid)):      # a question that opened just now would take the Enter
+                    raise Problem("Claude asked you something first. Answer that; the message is waiting in its box.")
                 tmux("send-keys", "-t", pid, "Enter")
                 for _ in range(8):
                     time.sleep(0.15)
@@ -885,6 +900,22 @@ class Grid:
         remember([p for p, _ in jobs])
         self.cache = None
         return {"opened": opened, "note": " ".join(dict.fromkeys(notes))}
+
+
+def send_many(ids, text):
+    """spawn --send: the same message to several agents, skipping any that can't safely take it."""
+    skipped = 0
+    names = {p["pane_id"]: p["@label"] or os.path.basename(p["pane_current_path"]) for p in GRID.panes()}
+    for pid in ids:
+        name = names.get(pid, pid)
+        try:
+            GRID.send(pid, text, careful=True)
+            print(f"  sent     {name}", flush=True)
+        except Problem as e:
+            skipped += 1
+            print(f"  skipped  {name}: {e}", flush=True)
+    print(f"Sent to {len(ids) - skipped} of {len(ids)} agent(s).")
+    return 1 if skipped else 0
 
 
 def still_there(box, text, before):
@@ -1162,6 +1193,8 @@ def main():
     args = sys.argv[1:]
     if args[:1] == ["--icon"]:
         return make_icon(args[1] if len(args) > 1 else "")
+    if args[:1] == ["--send"]:
+        return sys.exit(send_many(args[1:], sys.stdin.read()))
     for tool in ("tmux", "claude"):
         if not shutil.which(tool):
             raise Problem(f"spawn --web needs {tool}. Run spawn --doctor to see what's missing.")

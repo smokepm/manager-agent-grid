@@ -82,6 +82,14 @@ set_status() {
   tmux set -p -t "$pane" @status_at "$(date +%H:%M)" 2>/dev/null
   return 0
 }
+# What checked the finished turn: tested (the manager's test), verify (your verify.sh), read (a
+# read-only review), same (nothing new to check), or empty: nothing did. The page shows it.
+CHECKED=""
+set_checked() {
+  [ -n "$pane" ] || return 0
+  if [ -n "$1" ]; then tmux set -p -t "$pane" @checked "$1" 2>/dev/null; else tmux set -pu -t "$pane" @checked 2>/dev/null; fi
+  return 0
+}
 get_status() { [ -n "$pane" ] && tmux show -pqv -t "$pane" @status 2>/dev/null; }
 pane_name() {
   [ -n "$pane" ] && name=$(tmux display -p -t "$pane" '#{?@label,#{@label},#{b:pane_current_path}}' 2>/dev/null)
@@ -152,12 +160,12 @@ run_verify() {   # returns 0 = ok/none, 1 = blocked (already printed), 2 = gave 
   local vf="$AG/verify.sh" stamp="$STATE/verify-$KEY.stamp" out rc n max
   [ -f "$vf" ] || vf="$AG/verify"
   [ -f "$vf" ] || return 0
-  changed_since "$stamp" || return 0
+  changed_since "$stamp" || { CHECKED=verify; return 0; }
 
   set_status checking
   out=$(cd "$DIR" && AGENT_GRID_NESTED=1 timeout "${VERIFY_TIMEOUT:-600}" bash "$vf" 2>&1); rc=$?
   if [ $rc -eq 0 ]; then
-    touch "$stamp"; reset_tries verify; log "verify: passed"; return 0
+    touch "$stamp"; reset_tries verify; log "verify: passed"; CHECKED=verify; return 0
   fi
   max="${VERIFY_MAX:-3}"; n=$(bump verify)
   if [ "$n" -le "$max" ]; then
@@ -187,7 +195,7 @@ user_files() {   # $1 = folder (default DIR); relative paths, sorted
 # Every protected path: the always-protected ones, checks.toml's protect list, and any
 # plugins' (e.g. a plugin's reference files). Cached per folder until checks.toml or the
 # plugins change, since the guard asks on every tool call.
-ALWAYS_PROTECTED=(.agent-grid/checks.toml .agent-grid/review.md .agent-grid/golden/)
+ALWAYS_PROTECTED=(.agent-grid/checks.toml .agent-grid/review.md .agent-grid/copy-skip .agent-grid/golden/)
 protect_list() {   # $1 = folder (default DIR)
   local d="${1:-$DIR}" c k cache p
   c="$d/.agent-grid/checks.toml"
@@ -408,20 +416,87 @@ plugins() { local p; for p in "$PLUGIN_DIR"/*/plugin; do [ -x "$p" ] && printf '
 plugin_name() { basename "$(dirname "$1")"; }
 plugin_env() { AGENT_GRID_NESTED=1 AGENT_GRID_AUTOPUSH=0 AGENT_GRID_DIR="$DIR" AGENT_GRID_KEY="$KEY" "$@"; }
 
+# What a test copy leaves out, so a folder full of old scratch files can still be tested.
+# Always: what .agent-grid/copy-skip lists (your file: one folder or file per line). Only if
+# the folder is still over WORKFLOW_COPY_MAX_MB: what's inside its .scratch and _archive
+# folders, except anything a run.sh or checks.toml names. The result always says so.
+LEFT=(); LEFT_NOTE=""; FOLDER_MB=0; COPY_MB=0; TOO_BIG=""
+name_some() {   # the first few of a list, in words
+  local n=$# out; out=$(printf '%s, ' "${@:1:6}"); out=${out%, }
+  [ "$n" -gt 6 ] && out="$out and $((n - 6)) more"; printf '%s' "$out"
+}
+inside_left() { local l; for l in "${LEFT[@]}"; do [[ "$1/" == "$l/"* ]] && return 0; done; return 1; }
+size_copy() {   # $1 = du's list of the folder, in KB; sets COPY_MB, the size without LEFT
+  local out=0 files=0 f plain=()
+  if [ ${#LEFT[@]} -gt 0 ]; then
+    out=$(printf '%s\n' "${LEFT[@]}" | awk -F '\t' 'NR == FNR { left["./" $0] = 1; next } ($2 in left) { n += $1 } END { print n + 0 }' - "$1")
+    for f in "${LEFT[@]}"; do [ -f "$DIR/$f" ] && plain+=("$DIR/$f"); done
+    [ ${#plain[@]} -gt 0 ] && files=$(printf '%s\0' "${plain[@]}" | du -k --files0-from=- 2>/dev/null | awk '{ n += $1 } END { print n + 0 }')
+  fi
+  COPY_MB=$(( ($(tail -n 1 "$1" | cut -f1 | grep -x '[0-9]*' || echo 0) - out - files + 1023) / 1024 ))
+}
+plan_copy() {   # sets LEFT, LEFT_NOTE and the sizes; 1 if the copy would still be too big (TOO_BIG says why)
+  local max="${WORKFLOW_COPY_MAX_MB:-2000}" sizes p d e named rc=0 yours=() old=()
+  LEFT=(); LEFT_NOTE=""; TOO_BIG=""
+  sizes=$(mktemp "$STATE/sizes.XXXXXX") || return 1
+  ( cd "$DIR" && du -k --exclude=.git --exclude=node_modules --exclude=.venv . 2>/dev/null ) > "$sizes"
+  size_copy "$sizes"; FOLDER_MB=$COPY_MB
+  if [ -f "$AG/copy-skip" ]; then
+    while IFS= read -r p; do
+      p=$(cd "$DIR" && realpath -ms --relative-to=. -- "$p" 2>/dev/null)
+      # Never the checks and workflows themselves, or anything outside the folder
+      case "$p/" in /*|./|../*|.agent-grid/*) continue ;; esac
+      [ -e "$DIR/$p" ] && ! inside_left "$p" && { LEFT+=("$p"); yours+=("$p"); }
+    done < <(tr -d '\r' < "$AG/copy-skip" | tr '\\' / | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v -e '^#' -e '^$' | LC_ALL=C sort -u)
+    size_copy "$sizes"
+  fi
+  if [ "$COPY_MB" -gt "$max" ]; then
+    named=$(cat "$WFDIR"/*/run.sh "$AG/checks.toml" 2>/dev/null)
+    while IFS= read -r d; do
+      inside_left "$d" && continue
+      old+=("$d")
+      for e in "$DIR/$d"/* "$DIR/$d"/.[!.]*; do
+        [ -e "$e" ] || [ -L "$e" ] || continue
+        [[ "$named" == *"${d##*/}/${e##*/}"* ]] || LEFT+=("$d/${e##*/}")
+      done
+    done < <(cut -f2- "$sizes" | sed 's|^\./||' | grep -E '(^|/)(\.scratch|_archive)$' | grep -vE '(^|/)(\.scratch|_archive)/')
+    size_copy "$sizes"
+  fi
+  if [ ${#LEFT[@]} -gt 0 ]; then
+    [ ${#yours[@]} -gt 0 ] && LEFT_NOTE="$(name_some "${yours[@]}") (listed in .agent-grid/copy-skip)"
+    [ ${#old[@]} -gt 0 ] && LEFT_NOTE="${LEFT_NOTE:+$LEFT_NOTE, and }files that no run.sh or checks.toml names in $(name_some "${old[@]}")"
+    LEFT_NOTE="Not in this copy of the folder, to keep it small: $LEFT_NOTE."
+  fi
+  if [ "$COPY_MB" -gt "$max" ]; then
+    rc=1
+    TOO_BIG="folder is over WORKFLOW_COPY_MAX_MB ($COPY_MB MB to copy, limit $max)"
+    p=$(awk -F '\t' '$2 ~ /^\.\/[^\/]+$/ && $2 !~ /^\.\/(\.scratch|_archive|\.agent-grid)$/ { print $1 "\t" substr($2, 3) }' "$sizes" \
+        | while IFS=$'\t' read -r e d; do inside_left "$d" || printf '%s\t%s\n' "$e" "$d"; done \
+        | sort -rn | head -n 3 | awk -F '\t' '{ printf "%s%s (%d MB)", (NR > 1 ? ", " : ""), $2, $1 / 1024 }')
+    TOO_BIG="$TOO_BIG${p:+. Largest: $p}. To have it tested, list what the workflows don't need in .agent-grid/copy-skip"
+  fi
+  rm -f "$sizes"
+  return $rc
+}
+
 RUN=""; SNAP=""
 make_snapshot() {   # sets RUN (this test's folder) and SNAP (pristine copy); 0 ok, 1 error, 3 too big
-  local mb
+  local skip=()
   mkdir -p "$SROOT" && chmod 700 "$SROOT" 2>/dev/null
   [ -d "$SROOT" ] || return 1
-  mb=$(du -sm --exclude=.git --exclude=node_modules --exclude=.venv "$DIR" 2>/dev/null | cut -f1)
-  [ "${mb:-0}" -le "${WORKFLOW_COPY_MAX_MB:-2000}" ] || return 3
+  plan_copy || { [ -n "$TOO_BIG" ] && return 3; return 1; }
   RUN=$(mktemp -d "$SROOT/$(base_slug)-XXXXXX") || return 1
   SNAP="$RUN/snapshot"; mkdir -p "$SNAP"
   touch "$RUN/.started"
   is_git && git -C "$DIR" rev-parse -q --verify HEAD > "$RUN/.head" 2>/dev/null
   user_hash > "$RUN/.user"
+  if [ ${#LEFT[@]} -gt 0 ]; then
+    printf './%s\n' "${LEFT[@]}" > "$RUN/.left"
+    skip=(--anchored --no-wildcards --exclude-from="$RUN/.left")
+    log "manager note: the test copy is $COPY_MB MB of $FOLDER_MB. $LEFT_NOTE"
+  fi
   tar -C "$DIR" --exclude=.git --exclude=node_modules --exclude=.venv --exclude=__pycache__ \
-      --exclude=./.claude/worktrees -cf - . 2>/dev/null | tar -C "$SNAP" -xf - 2>/dev/null \
+      --exclude=./.claude/worktrees "${skip[@]}" -cf - . 2>/dev/null | tar -C "$SNAP" -xf - 2>/dev/null \
     || { rm -rf "$RUN"; RUN=""; return 1; }
 }
 clone() {   # $1 = new folder; a fresh copy of the snapshot
@@ -604,6 +679,8 @@ run_test() {
   local parts=()
   mapfile -t wfs < <(list_workflows "$SNAP")
   RESULT=""; RESULT_MSG=""; RESULT_NOTE=""; PASS_SUMMARY=""; RESULT_FILE=$(review_file)
+  # Goes to the manager and the analyst with the runs, so a file that wasn't copied isn't taken for a bug
+  [ -n "$LEFT_NOTE" ] && runs=$(printf '\n%s If a run failed only because it needs one of those, the code is not wrong: the fix is to name that file or folder by its path in run.sh, which gets it copied, or, if the user listed it in .agent-grid/copy-skip, to say so and stop.\n' "$LEFT_NOTE")
   cb=$(claude_bin)
   : > "$(LIVE)"; chmod 600 "$(LIVE)" 2>/dev/null
   live "== agent-grid: manager test of $name, started $(date '+%H:%M') =="
@@ -672,7 +749,7 @@ run_test() {
     printf '# Waiting on your decision: %s\n\n%s\n\n## Runs\n%s\n' "$DIR" "$RESULT_NOTE" "$runs" > "$RESULT_FILE"
     return
   fi
-  parts+=("ran ${#wfs[@]} workflow(s) in a copy")
+  parts+=("ran ${#wfs[@]} workflow(s) in a copy${LEFT_NOTE:+ that leaves out some files}")
 
   # 2. Your checks, all from .agent-grid/checks.toml (which the analyst can't change): check
   #    commands on this run's outputs, any plugins' checks, then golden tests, each in its
@@ -763,7 +840,7 @@ run_test() {
 
     if [ -n "$fails" ]; then
       RESULT=FAIL; live "== stopped: your checks failed; back to the analyst =="
-      RESULT_MSG=$(printf "Your work failed the user's own checks, from .agent-grid/checks.toml and the files it names (the user wrote these, not you; you can't change them). Find and fix the cause in the code. If a check itself looks wrong, stop and explain why in your reply: don't change the code to fit it, and never special-case particular inputs or records to make it pass.%s" "$fails")
+      RESULT_MSG=$(printf "Your work failed the user's own checks, from .agent-grid/checks.toml and the files it names (the user wrote these, not you; you can't change them). Find and fix the cause in the code. If a check itself looks wrong, stop and explain why in your reply: don't change the code to fit it, and never special-case particular inputs or records to make it pass.%s%s" "${LEFT_NOTE:+ $LEFT_NOTE}" "$fails")
       printf '# Checks for %s: FAIL\n\nCopy: %s\n\n%s\n\n## Runs\n%s\n' "$DIR" "$SROOT/$(base_slug)-last-failed" "$RESULT_MSG" "$runs" > "$RESULT_FILE"
       return
     fi
@@ -896,7 +973,7 @@ deliver_now() {   # returns 0 passed, 1 blocked, 2 handed to you
   save_note
   case "$RESULT" in
     PASS)
-      mark_passed; cp -p "$RUN/.started" "$STATE/started-$KEY" 2>/dev/null; TESTED=1
+      mark_passed; cp -p "$RUN/.started" "$STATE/started-$KEY" 2>/dev/null; TESTED=1; CHECKED=tested
       finish_run pass
       log "manager: passed: ${PASS_SUMMARY:-all tests}"; return 0 ;;
     HIDDEN)
@@ -934,8 +1011,15 @@ deliver_now() {   # returns 0 passed, 1 blocked, 2 handed to you
   esac
 }
 
-read_only_review() {   # folders where no code changed and there are no workflows
-  local changes out rc verdict cb n text
+# The read-only manager has no clock, so it's told two thirds of the time it really has, and
+# to stay near the changes: reading around a big folder is how it used to run out of time.
+read_rule() {   # $1 = seconds it may take
+  printf '\n\nTIME: you have about %s minutes. After that you are stopped, and nothing you found counts. Start from the changes below. Open only the files they touch and the instructions that apply to them. Do not list or search the whole folder, which can be very large, and do not open large data files. Give your verdict with time to spare, and list what you did not get to.' \
+    "$(( $1 > 270 ? $1 * 2 / 180 : 2 ))"
+}
+READ_WHY="no workflow"
+read_only_review() {   # no code changed and there are no workflows, or the folder is too big to copy
+  local changes out rc verdict cb n text secs
   # Only data or output files changed (the analyst ran something): nothing to read, and
   # nothing to run without a workflow. Say so instead of calling it a review.
   text=$(changed_files | grep -v '^\.agent-grid/' | grep -E "\.($EXT|json|yaml|yml|ini|cfg|txt)$" | head -n 1)
@@ -956,8 +1040,9 @@ read_only_review() {   # folders where no code changed and there are no workflow
   [ -s "$(ROUNDS)" ] && history=$(printf '\n\n%s\n\n--- EARLIER ROUNDS ---\n%s' "$HISTORY_PROMPT" "$(tail -c 16000 "$(ROUNDS)")")
   [ -n "$history" ] && [ -f "$STATE/sentback-$KEY" ] && history=$(printf '%s\n\n--- CHANGED SINCE THE LAST ROUND ---\n%s' "$history" \
     "$(changed_since_round | head -n 40)")
-  out=$(cd "$DIR" && printf '%s%s%s\n\n--- CHANGES ---\n%s\n' "$READ_PROMPT" "$(folder_rules)" "$history" "$changes" \
-        | AGENT_GRID_NESTED=1 AGENT_GRID_AUTOPUSH=0 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 timeout "$(cap "${REVIEW_TIMEOUT:-300}")" \
+  secs=$(cap "${REVIEW_TIMEOUT:-900}")
+  out=$(cd "$DIR" && printf '%s%s%s\n\n--- CHANGES ---\n%s\n' "$READ_PROMPT$(read_rule "$secs")" "$(folder_rules)" "$history" "$changes" \
+        | AGENT_GRID_NESTED=1 AGENT_GRID_AUTOPUSH=0 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 timeout "$secs" \
           "$cb" -p ${REVIEW_MODEL:+--model "$REVIEW_MODEL"} \
           --allowedTools "${REVIEW_TOOLS:-Read,Grep,Glob}" \
           --disallowedTools "Edit,Write,MultiEdit,NotebookEdit" 2>&1); rc=$?
@@ -973,8 +1058,9 @@ read_only_review() {   # folders where no code changed and there are no workflow
   if [ "$verdict" = PASS ]; then
     n=$(printf '%s\n' "$out" | hardening_count)
     reset_tries review; clear_rounds; rm -f "$STATE/notified-$KEY"
-    if [ "${n:-0}" -gt 0 ]; then log "manager: read-only review found nothing blocking ($n hardening item(s) for later; no workflow, so nothing was run). See ${RESULT_FILE/#$HOME/$TILDE}"
-    else log "manager: read-only review found no problems (no workflow, so nothing was run)"; fi
+    if [ "${n:-0}" -gt 0 ]; then log "manager: read-only review found nothing blocking ($n hardening item(s) for later; $READ_WHY, so nothing was run). See ${RESULT_FILE/#$HOME/$TILDE}"
+    else log "manager: read-only review found no problems ($READ_WHY, so nothing was run)"; fi
+    CHECKED="${CHECKED:-read}"
     touch "$STATE/review-$KEY.stamp"
     git -C "$DIR" rev-parse -q --verify HEAD > "$STATE/review-$KEY.sha" 2>/dev/null || rm -f "$STATE/review-$KEY.sha"
     return 0
@@ -1003,7 +1089,7 @@ run_manager() {   # returns 0 = passed/skipped, 1 = blocked, 2 = handed to you
   local wfs problems
   if ! needs_test; then
     ! per_turn && log "manager: handed off, but $SKIP_WHY, so nothing was tested"
-    return 0
+    CHECKED="${CHECKED:-same}"; return 0
   fi
 
   mapfile -t wfs < <(list_workflows)
@@ -1035,7 +1121,8 @@ run_manager() {   # returns 0 = passed/skipped, 1 = blocked, 2 = handed to you
 
   local rc; make_snapshot; rc=$?
   if [ $rc -eq 3 ]; then
-    log "manager: folder is over WORKFLOW_COPY_MAX_MB, so workflows weren't run; read-only review instead"
+    log "manager: $TOO_BIG. Workflows weren't run; read-only review instead"
+    READ_WHY="the folder is too big to copy"
     read_only_review; return $?
   elif [ $rc -ne 0 ]; then
     log "manager: couldn't copy the folder to test in ($SROOT)"
@@ -1086,7 +1173,8 @@ show_context() {
   else tmux set -pu -t "$pane" @ctx_warn 2>/dev/null; fi
 }
 
-finished_turn() {   # not tested: the analyst is still working
+finished_turn() {
+  set_checked "$CHECKED"
   set_status "done"
   if ! looking; then
     local last; last=$(jget .last_assistant_message | tr '\n' ' ' | cut -c1-140)
@@ -1450,7 +1538,8 @@ case "${1:-}" in
     [ ${#wfs[@]} -gt 0 ] || { echo "No workflows in $WFDIR."; exit 2; }
     problems=$(check_workflows "${wfs[@]}"); [ -z "$problems" ] || { printf 'Fix the workflows first:\n%s\n' "$problems"; exit 2; }
     HOOK_BUDGET=86400
-    make_snapshot || { echo "Couldn't copy the folder to $SROOT."; exit 2; }
+    make_snapshot || { if [ -n "$TOO_BIG" ]; then echo "Not tested: the $TOO_BIG."; else echo "Couldn't copy the folder to $SROOT."; fi; exit 2; }
+    [ -n "$LEFT_NOTE" ] && echo "$LEFT_NOTE"
     can_contain && CONTAINED=1
     if [ "$CONTAINED" != 1 ]; then
       if [ "${ALLOW_UNCONTAINED:-0}" != 1 ]; then
@@ -1533,6 +1622,7 @@ fi
 
 case "$event" in
   UserPromptSubmit)
+    set_checked ""
     set_status working
     if review_enabled && ! per_turn; then
       if jget .prompt | grep -qE '^[[:space:]]*/handoff\b'; then touch "$(HANDOFF_FLAG)"

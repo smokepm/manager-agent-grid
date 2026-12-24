@@ -87,12 +87,15 @@ if [ "${CONFIG_VERSION:-1}" -lt 2 ] && [ -f "$CONF" ] && [ "${REVIEW_DEFAULT:-1}
   esac
 fi
 
+# A read-only review gets 15 minutes, not 5. A 300 in an older config was the default then.
+if [ "${CONFIG_VERSION:-1}" -lt 3 ] && [ "${REVIEW_TIMEOUT:-300}" = 300 ]; then REVIEW_TIMEOUT=900; fi
+
 if [ $IS_WSL -eq 1 ]; then SHOTS="$WIN_HOME/Pictures/Screenshots"; else SHOTS="$HOME/Pictures/Screenshots"; fi
 
 backup "$CONF"
 cat > "$CONF" << EOF
 # agent-grid settings. Read by the tools and your shell; edit freely.
-CONFIG_VERSION=2
+CONFIG_VERSION=3
 TMUX_AUTOSTART=$AUTOSTART
 TMUX_SESSION="${TMUX_SESSION:-grid}"
 SCREENSHOTS="$SHOTS"
@@ -103,7 +106,7 @@ VERIFY_MAX=${VERIFY_MAX:-3}
 VERIFY_TIMEOUT=${VERIFY_TIMEOUT:-600}
 REVIEW_DEFAULT=${REVIEW_DEFAULT:-0}
 REVIEW_MAX=${REVIEW_MAX:-2}
-REVIEW_TIMEOUT=${REVIEW_TIMEOUT:-300}
+REVIEW_TIMEOUT=${REVIEW_TIMEOUT:-900}
 REVIEW_MODEL="${REVIEW_MODEL:-}"
 REVIEW_TOOLS="${REVIEW_TOOLS:-Read,Grep,Glob}"
 WORKFLOW_TIMEOUT=${WORKFLOW_TIMEOUT:-900}

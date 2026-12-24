@@ -35,7 +35,7 @@ except ImportError:  # Python < 3.11
     tomllib = None
 
 CONFIG = Path(".agent-grid/checks.toml")
-ALWAYS = [".agent-grid/checks.toml", ".agent-grid/review.md", ".agent-grid/golden/"]
+ALWAYS = [".agent-grid/checks.toml", ".agent-grid/review.md", ".agent-grid/copy-skip", ".agent-grid/golden/"]
 PLUGINS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "agent-grid" / "plugins"
 SHOW = 40
 
@@ -44,7 +44,7 @@ TEMPLATE = """# Your answer key for this folder: what "correct" means, from sour
 # but never change it: agent-grid blocks their edits. Paths are relative to the folder root.
 
 # Files and folders analysts can read but never change: your own tests, fixtures, specs.
-# (This file, .agent-grid/golden/, and review.md always are.)
+# (This file, .agent-grid/golden/, review.md, and copy-skip always are.)
 protect = []                    # e.g. ["tests/", "fixtures/", "SPEC.md"]
 
 # Files the workflows write that your checks read. They're deleted before each test run,

@@ -115,7 +115,7 @@ The first `spawn --gh` walks you through `gh auth login` if you haven't done it.
 | `agent-check init` | Start a folder's `checks.toml` by hand |
 | `agent-check` | Run a folder's check commands yourself |
 | `spawn --clean` | Delete every test copy |
-| `spawn --send "text"` | Message running agents (pick which, or `--all`) |
+| `spawn --send "text"` | Message running agents (pick which, or `--all`). It skips, and names, any that are asking you something or where Claude isn't running |
 | `spawn -h` | All options |
 
 Options combine, e.g. `spawn --gh -r -b ~/projects`.
@@ -132,7 +132,7 @@ spawn --web-icon           # WSL: a desktop icon that does the same, with no ter
 - **Start**: tick folders, describe the task, press Start. You can give each folder its own task, line up several tasks (they go in [the queue](#the-queue)), turn the manager on, or continue the last conversation.
 - **Follow along**: each agent is a conversation, with what it did folded into one line. Orange always means an agent needs you.
 - **Side by side**: every agent at once, tiled like tmux, each with its own conversation, message box, and answer buttons. The names along the top, or – on a pane, show or hide it (the agent keeps going), and ⤢ opens one full size. The button is there when two or more agents are open.
-- **Close**: × on a pane ends that agent. **Close all** next to Finished ends every finished agent that has no tasks left on its list. Both ask first, and an agent that has gone back to work in the meantime is left open. Files and conversations are saved. Finished means Claude has ended its turn, so read its last message before closing.
+- **Close**: × on a pane ends that agent. **Close all** next to Replied ends every agent that has replied and has no tasks left on its list. Both ask first, and an agent that has gone back to work in the meantime is left open. Files and conversations are saved. Replied only means Claude has ended its turn, so read its last message before closing. The label says what checked the work: **Replied, not checked**, **Passed your checks** (your `verify.sh`), **Passed the manager's test**, or **The manager read it, nothing was run**. Only work that passed a check gets the green tick.
 - **Answer**: permissions, choices, and the folder trust question show up as buttons. The page checks the question is still the one on screen before it answers.
 - **Screen**: Claude's own terminal screen, for anything the page doesn't cover, such as logging in the first time.
 
@@ -343,6 +343,8 @@ To test every turn that changed something instead, the way agent-grid used to, s
 
    Problems go back to the analyst.
 3. **Snapshot.** The folder is copied as it is right now. Folders on a Windows drive under WSL get their copy on the Windows side, so `winpy` and Excel can open the files.
+
+   A folder over `WORKFLOW_COPY_MAX_MB` is copied without what's inside its `.scratch` and `_archive` folders, except anything a `run.sh` or `checks.toml` names by path. If it's still too big, list what the workflows don't need in `.agent-grid/copy-skip`, one folder or file per line; those are never copied. The file is yours, like `checks.toml`: analysts can't change it. The log, the manager, and the result all say what was left out. A folder that's still over the limit gets a read-only review instead: the manager reads the changes, and nothing is run.
 4. **The analyst waits.** The pane shows **[manager testing]** until the verdict. Your other analysts keep working.
 5. **Baseline.** Each `run.sh` runs once, exactly as written. Outputs your checks read (your `outputs` list, each golden test's expected outputs, and any a plugin names) are removed first, so a workflow that stops writing one can't pass on a stale copy. A failure goes straight back with the error. A workflow that exits 3 has stopped on purpose until you decide something (analysts are told to do this when sources disagree or an amount is over its maximum): the test stops there, the pane shows **[needs your decision]** with what it printed, and the analyst isn't sent back. You're notified once, not at every handoff, until it's resolved.
 6. **Your checks.** Your check commands on this run's outputs, then each golden test in its own copy, and any checks a domain pack adds. If any fails, it goes straight back to the analyst with what failed, without spending a manager review. If `checks.toml` itself is unusable (a missing file, a renamed column), it comes to you instead.
@@ -506,7 +508,7 @@ Settings live in `~/.config/agent-grid/config`; workspaces in `~/.config/agent-g
 | `CONTEXT_WARN_K` | Thousands of tokens of session context past which the pane border suggests `/clear` (default 200) |
 | `COMMIT_BLOCK_PATTERN` | Regular expression for client data that must not be committed, e.g. parcel numbers (default: none) |
 | `COMMIT_BLOCK_ALLOW` | Lines matching this are exempt from `COMMIT_BLOCK_PATTERN`, e.g. made-up examples (default: none) |
-| `REVIEW_TIMEOUT` | Seconds a read-only review may take (default 300) |
+| `REVIEW_TIMEOUT` | Seconds a read-only review may take (default 900). The manager is told to finish in two thirds of it |
 | `REVIEW_MODEL` | Model for the manager (blank = your default) |
 | `REVIEW_TOOLS` | Tools for read-only reviews (default `Read,Grep,Glob`) |
 | `WORKFLOW_TIMEOUT` | Seconds each workflow run may take (default 900) |
@@ -517,7 +519,7 @@ Settings live in `~/.config/agent-grid/config`; workspaces in `~/.config/agent-g
 | `SETUP_TOOLS_EXTRA` | Extra tools setup sessions may use without asking, e.g. `"Bash(my-checker:*)"` for a checker of your own |
 | `EXCEL_WAIT` | Seconds an Excel test waits for another to finish (default 3600) |
 | `WORKFLOW_SANDBOX` | Where copies are made (blank = system temp, or Windows temp for folders on a Windows drive) |
-| `WORKFLOW_COPY_MAX_MB` | Largest folder to copy (default 2000); bigger folders get a read-only review |
+| `WORKFLOW_COPY_MAX_MB` | Most to copy for a test (default 2000). Bigger folders are copied without old scratch and archive files; if that isn't enough, they get a read-only review |
 | `WORKFLOW_KEEP_FAILED` | `1` (default) keeps the latest failed copy for you to inspect |
 | `WORKFLOW_KEEP_DAYS` | Days a failed copy is kept (default 3) |
 | `REVIEW_KEEP_DAYS` | Days saved reviews are kept (default 30) |
@@ -563,7 +565,7 @@ Start with `spawn --doctor`. It names the problem and the fix for most of these.
 | Turns keep coming back about a missing workflow | The analyst changed code without a workflow. Ask it to write `.agent-grid/workflows/<name>/` (see The manager) |
 | A workflow passes for the analyst but fails for the manager | It probably depends on something outside the folder, or on `.git`/a venv that isn't copied. Open `<folder>-last-failed` in the temp folder and run its `run.sh` |
 | "couldn't finish testing" | Raise `TEST_TIMEOUT` or `WORKFLOW_TIMEOUT`, or split a long run into smaller workflows |
-| "couldn't finish its review" | The folder was too big to copy, so the manager could only read the changes, and ran out of time. Nothing was pushed. Raise `REVIEW_TIMEOUT`, or make the folder smaller than `WORKFLOW_COPY_MAX_MB` so its workflows get a real test |
+| "couldn't finish its review" | The folder was too big to copy, so the manager could only read the changes, and ran out of time. Nothing was pushed. List what the workflows don't need in `.agent-grid/copy-skip` so they get a real test (the log names the biggest folders), or raise `REVIEW_TIMEOUT` |
 | "Your checks ... changed since the last test" and you didn't change them | An analyst edited them. Restore your copy (or `git checkout .agent-grid/checks.toml`) and tell the analyst |
 | "checks.toml can't be used" | Run `agent-check plan` in the folder to see why: often a missing file or a misspelled setting |
 | Doctor says bubblewrap can't run (Ubuntu 24.04+) | `echo 'kernel.apparmor_restrict_unprivileged_userns=0' \| sudo tee /etc/sysctl.d/60-agent-grid.conf && sudo sysctl --system`, or `CONTAIN=0` |

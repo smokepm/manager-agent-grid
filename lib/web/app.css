@@ -60,7 +60,8 @@ main{overflow:auto;height:100%}
 .tile{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;font:700 13px/1 var(--head);background:color-mix(in srgb,var(--ink) 10%,transparent)}
 .you>.tile,.tile.you{background:var(--call);color:var(--on-call)}
 
-/* Status, drawn: moving bars while it works, a tick when it's finished */
+/* Status, drawn: moving bars while it works, a tick when its work passed a check, a speech
+   bubble when it has only replied */
 .sig{width:16px;height:14px;display:flex;align-items:flex-end;justify-content:center;gap:2px;flex:none;color:var(--soft)}
 .sig i{width:3px;height:100%;border-radius:1px;background:currentColor;transform-origin:bottom}
 .sig.work{color:var(--work)}.sig.test{color:var(--test)}
@@ -69,6 +70,7 @@ main{overflow:auto;height:100%}
 @keyframes bars{0%,100%{transform:scaleY(.3)}50%{transform:scaleY(1)}}
 .sig.done{color:var(--ok)}
 .sig.done::after{content:"";width:6px;height:11px;border:solid currentColor;border-width:0 2.5px 2.5px 0;transform:rotate(42deg) translate(-2px,-1px)}
+.sig.said::after{content:"";width:12px;height:8px;border:2px solid currentColor;border-radius:4px 4px 4px 0;align-self:center}
 .sig.idle::after,.sig.off::after{content:"";width:9px;height:9px;border:2px solid currentColor;border-radius:50%;align-self:center}
 .sig.off::after{border-radius:0;border-width:2px 0 0;height:0;width:11px}
 .sig.you::after{content:"";width:11px;height:11px;border-radius:50%;background:var(--call);align-self:center}
@@ -100,7 +102,8 @@ main{overflow:auto;height:100%}
 .steps span{margin-left:6px;white-space:nowrap}
 
 /* ---- A question ---- */
-.ask{display:grid;gap:12px}
+.ask{display:flex;flex-direction:column;gap:12px}
+.asked,.answers{display:grid;gap:12px}
 .ask .say{white-space:pre-wrap;overflow-wrap:anywhere;font-size:16px}
 .ask .say:first-child::first-line{font-weight:700}
 .ask pre{margin:0;padding:10px 12px;border-radius:10px;background:#17181a;color:#f4f3f0;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
@@ -143,7 +146,7 @@ main{overflow:auto;height:100%}
 .boss>b,.qa>b{display:block;font-size:14px;color:var(--test);margin-bottom:4px}
 .qa{border-left:3px solid var(--line);padding:2px 0 2px 16px}
 .qa>b{color:var(--soft)}
-.over{display:inline-flex;gap:6px;align-items:center;color:var(--ok);font-weight:600;font-size:14px;margin-top:10px}
+.over{display:inline-flex;gap:6px;align-items:center;color:var(--soft);font-weight:600;font-size:14px;margin-top:10px}
 .did{color:var(--soft);font-size:14px}
 .did summary{cursor:pointer;list-style:none;display:flex;gap:8px;align-items:center;width:fit-content;max-width:100%;padding:3px 0}
 .did summary::-webkit-details-marker{display:none}
@@ -181,6 +184,9 @@ main{overflow:auto;height:100%}
 .dock{padding:0 24px 20px}
 .dock>*{max-width:760px;margin-inline:auto}
 .dock .ask{background:var(--call);color:var(--on-call);border-radius:16px;padding:16px 18px 18px;max-height:62vh;overflow:auto}
+.dock .asked{flex:0 1 auto;min-height:64px;overflow:auto}
+.dock .asked pre{max-height:none}
+.dock .answers{flex:none}
 .write{display:flex;align-items:flex-end;gap:8px;border:1px solid var(--line);border-radius:16px;background:var(--raise);padding:7px}
 .write:focus-within{border-color:var(--ink)}
 .write textarea{border:0;background:none;padding:8px 10px;max-height:220px;outline:none}
@@ -233,7 +239,12 @@ main{overflow:auto;height:100%}
 .pane .empty{margin-top:4vh}
 .pane .empty h2{font-size:20px}
 .pane .dock{padding:0 12px 12px}
-.pane .dock .ask{max-height:58cqh;padding:12px 14px 14px}
+.pane .dock .ask{max-height:calc(100cqh - 74px);padding:12px 14px;gap:8px}
+.pane .answers,.pane .opts{gap:6px}
+.pane .opt{padding:6px 12px;font-size:14px}
+.pane .opt small{font-size:13px}
+.pane .ask .say{font-size:14.5px}
+.pane .ask .out{padding:2px 0;font-size:13px}
 .pane .write textarea{max-height:32cqh}
 
 /* The raw screen, for anything the page doesn't cover */

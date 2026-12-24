@@ -50,7 +50,8 @@
 #                        is read from each folder first (e.g. a TASK.md per folder)
 #   --overview           list all agents with status (needs you / checks failed /
 #                        done / working) and a live preview; Enter jumps to one
-#   --send [TEXT]        send a message to running agents (pick which; --all for every one)
+#   --send [TEXT]        send a message to running agents (pick which; --all for every one).
+#                        Skips, and names, any that are asking you something or not running
 #   --summary            one-line status count (used by the tmux status bar)
 #
 # The queue (a folder's tasks, one after another):
@@ -782,7 +783,7 @@ manager_feed() {
 }
 
 send_msg() {
-  local text="$SEND_TEXT" ids id count=0
+  local text="$SEND_TEXT" ids
   if [ -z "$text" ]; then read -rp "Message for the agents: " text; fi
   [ -n "$text" ] || { echo "Nothing to send."; return 0; }
   if [ $SEND_ALL -eq 1 ]; then
@@ -792,10 +793,12 @@ send_msg() {
     ids=$(agent_lines | fzf --multi --reverse --delimiter=$'\t' --with-nth=2 --bind 'start:select-all' \
             --header="Send to: Tab toggles, all are selected | Enter: send | Esc: cancel" | cut -f1)
   fi
-  for id in $ids; do
-    tmux send-keys -t "$id" -l "$text" && tmux send-keys -t "$id" Enter && count=$((count + 1))
-  done
-  echo "Sent to $count agent(s)."
+  [ -n "$ids" ] || { echo "No agents to send to."; return 0; }
+  # The page's sender does the typing. It checks each pane first: text typed into a pane
+  # where Claude has exited runs as a shell command, and Enter answers an open question.
+  command -v python3 >/dev/null || die "spawn --send needs python3."
+  # shellcheck disable=SC2086   # one argument per pane id
+  printf '%s' "$text" | python3 "$ROOT/lib/web/server.py" --send $ids
 }
 
 # ---- Options -----------------------------------------------------
@@ -873,7 +876,7 @@ for ((i = 0; i < ${#argv[@]}; i++)); do
   esac
 done
 set -- "${args[@]}"
-if [ $SEND -eq 1 ]; then send_msg; exit 0; fi
+if [ $SEND -eq 1 ]; then send_msg; exit $?; fi
 
 # Short options (-k is accepted for compatibility; keeping the pane is the default)
 while getopts ":gx:b:c:rRd:s:tkp:h" opt; do
